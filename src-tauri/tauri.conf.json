@@ -24,6 +24,11 @@
   },
   "bundle": {
     "active": false,
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": true
+      }
+    },
     "icon": [
       "icons/ops-32.png",
       "icons/ops-128.png",
