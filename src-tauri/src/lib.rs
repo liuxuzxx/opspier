@@ -4,6 +4,7 @@ mod credential_tests;
 pub mod credentials;
 pub mod db;
 pub mod http_debug;
+pub mod image_management;
 pub mod kube_import;
 #[cfg(test)]
 mod kube_import_tests;
@@ -35,6 +36,7 @@ pub fn run() {
         .manage(minio_service::MinioService::default())
         .manage(nacos::NacosService::default())
         .manage(http_debug::HttpService::default())
+        .manage(image_management::ImageOperations::default())
         .manage(kubernetes::KubeRuntimes::default())
         .setup(|app| {
             let connections = connections::Connections::open(
@@ -63,6 +65,12 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            image_management::images_list,
+            image_management::images_pull,
+            image_management::images_push,
+            image_management::images_target_reference,
+            image_management::images_validate_proxy,
+            image_management::images_apply_docker_proxy,
             http_debug::http_execute,
             http_debug::http_cancel,
             http_debug::library::http_library_list,

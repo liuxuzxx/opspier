@@ -4,6 +4,8 @@
 
 OpsPier 1.1.4 是一个桌面运维工作台，集中管理远程终端、数据库、Kubernetes 集群、Nacos 配置与注册信息和 MinIO 对象存储。
 
+容器镜像工作区支持 Docker、Podman 和 containerd（`nerdctl`）。可搜索本地镜像、拉取镜像，或替换目标仓库后打标签并推送。运行时控制仓库网络时，独立的代理和直连使用 `skopeo`。应用 Docker 守护进程代理会提示确认重启 Linux Docker 系统服务。
+
 ## 技术栈
 
 - 桌面框架：Tauri 2、Rust。

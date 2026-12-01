@@ -24,9 +24,12 @@ To verify a downloaded package, run `sha256sum --ignore-missing -c SHA256SUMS-li
 - **Kubernetes and Nacos** — Browse cluster resources, YAML, and pod logs. Open an interactive terminal with your local `kubectl`. Manage Nacos configurations, services, and instances, with confirmations and read-back checks for changes.
 - **MySQL and Apache Doris** — Browse schemas and indexes, run read-only SQL, cancel queries, and export results to CSV.
 - **MinIO** — Browse buckets and folders, preview objects, and upload, download, or delete files.
+- **Container images** — Browse and search local Docker, Podman, or containerd images. Pull an image, or replace its registry and push it in one action while preserving its path and tag.
 - **HTTP and developer tools** — Debug HTTP requests with tabs, collections, and environments. Import cURL or local OpenAPI descriptions. Format and convert common data formats, inspect JSON trees, test regular expressions, and preview Markdown.
 
 Saved connection credentials use the system credential store.
+
+The image workspace uses the local Docker or Podman CLI, or `nerdctl` for containerd. Independent proxy and direct transfers use `skopeo` when the runtime controls registry networking. Applying the Docker daemon proxy supports the Linux Docker system service and asks before restarting it.
 
 ## Screenshots
 
