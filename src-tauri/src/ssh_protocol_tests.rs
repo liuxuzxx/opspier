@@ -15,6 +15,15 @@ impl Fixture {
         Self::with_trace(None)
     }
     fn with_trace(trace: Option<&std::path::Path>) -> Self {
+        Self::with_options(trace, Duration::ZERO)
+    }
+    fn with_options(trace: Option<&std::path::Path>, password_delay: Duration) -> Self {
+        Self::start(trace, password_delay, None)
+    }
+    fn with_sftp(root: &Path) -> Self {
+        Self::start(None, Duration::ZERO, Some(root))
+    }
+    fn start(trace: Option<&Path>, password_delay: Duration, sftp_root: Option<&Path>) -> Self {
         let mut command = ProcessCommand::new("python3");
         command.arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -22,6 +31,13 @@ impl Fixture {
         ));
         if let Ok(path) = std::env::var("AIC_OPS_FIXTURE_PYTHON_PATH") {
             command.env("PYTHONPATH", path);
+        }
+        command.env(
+            "AIC_OPS_FIXTURE_PASSWORD_DELAY",
+            password_delay.as_secs_f64().to_string(),
+        );
+        if let Some(root) = sftp_root {
+            command.env("AIC_OPS_FIXTURE_SFTP_ROOT", root);
         }
         if let Some(trace) = trace {
             command.env("AIC_OPS_FIXTURE_TRACE", trace);
@@ -101,6 +117,45 @@ fn until(service: &SshService, id: &str, text: &str) -> Vec<u8> {
     panic!("isolated SSH output deadline exceeded");
 }
 #[test]
+fn protocol_password_authentication_can_outlast_the_handshake_timeout() {
+    let fixture = Fixture::with_options(None, Duration::from_secs(9));
+    let service = SshService::default();
+    let probe = service.probe(fixture.endpoint()).unwrap();
+    let id = service.connect(password_request(probe.token)).unwrap();
+    until(&service, &id, "READY");
+    service.disconnect(&id).unwrap();
+}
+
+#[test]
+fn draft_password_authentication_can_outlast_the_handshake_timeout() {
+    let fixture = Fixture::with_options(None, Duration::from_secs(9));
+    let service = SshService::default();
+    let target = TestTarget {
+        endpoint: fixture.endpoint(),
+        authentication: "password".into(),
+        private_key_path: None,
+    };
+    let addresses = [SocketAddr::from(([127, 0, 0, 1], fixture.port))];
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let probe = service
+        .test_probe_resolved(target.clone(), &addresses, deadline())
+        .unwrap();
+    service
+        .test_authenticate_resolved(
+            TestAuthRequest {
+                target,
+                token: probe.token,
+                trust_host: true,
+                password: Some("fixture-only".into()),
+                passphrase: None,
+            },
+            &addresses,
+            deadline(),
+        )
+        .unwrap();
+}
+
+#[test]
 fn protocol_password_pty_unicode_resize_backpressure_and_exit() {
     let fixture = Fixture::new();
     let service = SshService::default();
@@ -159,7 +214,10 @@ fn protocol_key_auth_and_host_changes_are_checked_before_authentication() {
     assert!(service.connect(refused).is_err());
     let mut wrong = password_request(service.probe(fixture.endpoint()).unwrap().token);
     wrong.password = Some("wrong-fixture-password".into());
-    assert!(service.connect(wrong).is_err());
+    assert_eq!(
+        service.connect(wrong).unwrap_err(),
+        "SSH密码认证失败，服务器拒绝认证"
+    );
     let probe = service.probe(fixture.endpoint()).unwrap();
     assert!(probe.trusted);
     let output = ProcessCommand::new("openssl")
@@ -438,4 +496,106 @@ fn draft_ssh_handshake_deadline_closes_a_stalled_transport() {
     );
     assert!(started.elapsed() < Duration::from_secs(1));
     assert!(server.join().unwrap());
+}
+
+#[test]
+fn sftp_downloads_a_file_and_a_tree_and_preserves_existing_files() {
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    fs::create_dir_all(remote.path().join("tree/nested")).unwrap();
+    fs::create_dir(remote.path().join("tree/empty")).unwrap();
+    fs::write(remote.path().join("single.bin"), b"abc").unwrap();
+    fs::write(remote.path().join("tree/nested/中文.bin"), [0, 1, 255]).unwrap();
+    let fixture = Fixture::with_sftp(remote.path());
+    let service = SshService::default();
+    let probe = service.probe(fixture.endpoint()).unwrap();
+    let request = password_request(probe.token);
+    let login = request.password.clone();
+    let id = service.connect(request).unwrap();
+    let destination = local.path().to_str().unwrap().to_owned();
+    let download = |path: &str| {
+        service.download(
+            fixture.endpoint(),
+            login.clone(),
+            None,
+            None,
+            path.into(),
+            destination.clone(),
+        )
+    };
+
+    let file = download("/single.bin").unwrap();
+    assert_eq!((file.files, file.bytes), (1, 3));
+    assert_eq!(Path::new(&file.local_path), local.path().join("single.bin"));
+    assert_eq!(fs::read(local.path().join("single.bin")).unwrap(), b"abc");
+    let tree = download("/tree/").unwrap();
+    assert_eq!((tree.files, tree.bytes), (1, 3));
+    assert!(local.path().join("tree/empty").is_dir());
+    assert_eq!(
+        fs::read(local.path().join("tree/nested/中文.bin")).unwrap(),
+        [0, 1, 255]
+    );
+
+    fs::write(remote.path().join("single.bin"), b"new").unwrap();
+    assert!(download("/single.bin").err().unwrap().contains("同名"));
+    assert!(download("/tree").err().unwrap().contains("同名"));
+    assert_eq!(fs::read(local.path().join("single.bin")).unwrap(), b"abc");
+    assert!(download("/missing").is_err());
+    assert_eq!(fs::read_dir(local.path()).unwrap().count(), 2);
+
+    let uploaded = service
+        .upload(
+            fixture.endpoint(),
+            login,
+            None,
+            None,
+            vec![file.local_path],
+            "/tree".into(),
+        )
+        .unwrap();
+    assert_eq!((uploaded.files, uploaded.bytes), (1, 3));
+    assert_eq!(
+        fs::read(remote.path().join("tree/single.bin")).unwrap(),
+        b"abc"
+    );
+    service.disconnect(&id).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn sftp_directory_failure_publishes_no_partial_download() {
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    fs::create_dir(remote.path().join("tree")).unwrap();
+    fs::write(remote.path().join("tree/good.txt"), b"data").unwrap();
+    std::os::unix::fs::symlink("good.txt", remote.path().join("tree/link.txt")).unwrap();
+    std::os::unix::fs::symlink("tree", remote.path().join("linked-tree")).unwrap();
+    let fixture = Fixture::with_sftp(remote.path());
+    let service = SshService::default();
+    let probe = service.probe(fixture.endpoint()).unwrap();
+    let request = password_request(probe.token);
+    let login = request.password.clone();
+    let id = service.connect(request).unwrap();
+
+    let result = service.download(
+        fixture.endpoint(),
+        login.clone(),
+        None,
+        None,
+        "/tree".into(),
+        local.path().to_str().unwrap().into(),
+    );
+
+    assert!(result.err().unwrap().contains("符号链接"));
+    let link = service.download(
+        fixture.endpoint(),
+        login,
+        None,
+        None,
+        "/linked-tree/".into(),
+        local.path().to_str().unwrap().into(),
+    );
+    assert!(link.is_err());
+    assert_eq!(fs::read_dir(local.path()).unwrap().count(), 0);
+    service.disconnect(&id).unwrap();
 }

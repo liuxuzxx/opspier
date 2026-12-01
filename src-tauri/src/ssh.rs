@@ -3,13 +3,13 @@ use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 #[path = "ssh_protocol_tests.rs"]
 mod protocol_tests;
 use serde::{Deserialize, Serialize};
-use ssh2::{HashType, Session};
+use ssh2::{ErrorCode, FileType, HashType, Session};
 use std::{
     collections::{HashMap, VecDeque},
     fs::{self, File},
     io::{Read, Write},
     net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -20,8 +20,14 @@ use std::{
 const MAX_OUTPUT: usize = 512 * 1024;
 const MAX_INPUT: usize = 64 * 1024;
 const MAX_SESSIONS: usize = 8;
+const PASSWORD_AUTH_TIMEOUT_MS: u32 = 30_000;
+const LIBSSH2_ERROR_TIMEOUT: i32 = -9;
+const LIBSSH2_ERROR_AUTHENTICATION_FAILED: i32 = -18;
+const LIBSSH2_ERROR_SOCKET_TIMEOUT: i32 = -30;
 const MAX_UPLOAD_FILES: u64 = 10_000;
 const MAX_UPLOAD_BYTES: u64 = 20 * 1024 * 1024 * 1024;
+const MAX_DOWNLOAD_ENTRIES: usize = 10_000;
+const MAX_DOWNLOAD_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 #[derive(Default)]
 struct Output {
     chunks: VecDeque<Vec<u8>>,
@@ -171,6 +177,13 @@ pub struct UploadResult {
     bytes: u64,
     remote_dir: String,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadResult {
+    files: u64,
+    bytes: u64,
+    local_path: String,
+}
 fn validate_endpoint(host: &str, port: u16, user: &str) -> Result<(), String> {
     if host.is_empty()
         || host.len() > 253
@@ -241,6 +254,17 @@ fn fingerprint(session: &Session) -> Result<String, String> {
 fn pin_key(endpoint: &Endpoint) -> String {
     format!("[{}]:{}", endpoint.host, endpoint.port)
 }
+fn password_auth_error(error: ssh2::Error) -> &'static str {
+    match error.code() {
+        ErrorCode::Session(LIBSSH2_ERROR_TIMEOUT | LIBSSH2_ERROR_SOCKET_TIMEOUT) => {
+            "SSH密码认证超时，服务器未及时完成验证"
+        }
+        ErrorCode::Session(LIBSSH2_ERROR_AUTHENTICATION_FAILED) => {
+            "SSH密码认证失败，服务器拒绝认证"
+        }
+        _ => "SSH密码认证失败，请检查连接或服务器认证日志",
+    }
+}
 fn authenticate(
     session: &Session,
     endpoint: &Endpoint,
@@ -283,12 +307,13 @@ fn authenticate(
             .userauth_pubkey_memory(user, None, key, request.passphrase.as_deref())
             .map_err(|_| "SSH密钥认证失败")?;
     } else {
-        session
-            .userauth_password(
-                user,
-                request.password.as_deref().ok_or("请填写密码或指定私钥")?,
-            )
-            .map_err(|_| "SSH密码认证失败")?;
+        let password = request.password.ok_or("请填写密码或指定私钥")?;
+        let previous_timeout = session.timeout();
+        // 服务端 PAM 可能延迟返回认证结果，握手和终端操作使用原有超时。
+        session.set_timeout(PASSWORD_AUTH_TIMEOUT_MS);
+        let result = session.userauth_password(user, password);
+        session.set_timeout(previous_timeout);
+        result.map_err(password_auth_error)?;
     }
     if !session.authenticated() {
         return Err("SSH认证失败".into());
@@ -701,45 +726,90 @@ impl SshService {
         for path in &local_paths {
             validate_local_upload_path(path)?;
         }
-        let (session, socket) = handshake(&endpoint)?;
+        self.with_sftp(
+            &endpoint,
+            AuthMaterial {
+                password: password.as_deref(),
+                private_key: None,
+                private_key_path: private_key_path.as_deref(),
+                passphrase: passphrase.as_deref(),
+            },
+            |sftp| {
+                let target = Path::new(remote_dir);
+                let stat = sftp.stat(target).map_err(|_| "目标目录不存在或无权访问")?;
+                if !stat
+                    .perm
+                    .is_some_and(|mode| mode & libc::S_IFMT as u32 == libc::S_IFDIR as u32)
+                {
+                    return Err("目标路径不是目录".into());
+                }
+                let mut result = UploadResult {
+                    files: 0,
+                    bytes: 0,
+                    remote_dir: remote_dir.to_owned(),
+                };
+                for source in &local_paths {
+                    let name = source.file_name().ok_or("本地路径缺少文件名")?;
+                    upload_local_path(sftp, source, &target.join(name), &mut result)?;
+                }
+                Ok(result)
+            },
+        )
+    }
+
+    pub(crate) fn download(
+        &self,
+        endpoint: Endpoint,
+        password: Option<String>,
+        private_key_path: Option<String>,
+        passphrase: Option<String>,
+        remote_path: String,
+        local_dir: String,
+    ) -> Result<DownloadResult, String> {
+        if remote_path.trim().is_empty()
+            || remote_path.len() > 4096
+            || remote_path.chars().any(char::is_control)
+        {
+            return Err("远端路径无效".into());
+        }
+        let source: PathBuf = Path::new(&remote_path).components().collect();
+        let name = source.file_name().ok_or("请指定远端文件或文件夹名")?;
+        let destination = Path::new(&local_dir);
+        if !destination.is_absolute() || !destination.is_dir() {
+            return Err("请选择有效的本地保存目录".into());
+        }
+        let target = destination.join(name);
+        self.with_sftp(
+            &endpoint,
+            AuthMaterial {
+                password: password.as_deref(),
+                private_key: None,
+                private_key_path: private_key_path.as_deref(),
+                passphrase: passphrase.as_deref(),
+            },
+            |sftp| download_remote_path(sftp, &source, destination, &target),
+        )
+    }
+
+    fn with_sftp<T>(
+        &self,
+        endpoint: &Endpoint,
+        auth: AuthMaterial<'_>,
+        operation: impl FnOnce(&ssh2::Sftp) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let (session, socket) = handshake(endpoint)?;
         let transfer_result = (|| {
             let expected = self
                 .pins
                 .lock()
                 .map_err(|_| "SSH状态错误")?
-                .get(&pin_key(&endpoint))
+                .get(&pin_key(endpoint))
                 .cloned()
                 .ok_or("当前主机尚未建立可信连接，请先打开主机")?;
             verify_fingerprint(&expected, &fingerprint(&session)?)?;
-            authenticate(
-                &session,
-                &endpoint,
-                AuthMaterial {
-                    password: password.as_deref(),
-                    private_key: None,
-                    private_key_path: private_key_path.as_deref(),
-                    passphrase: passphrase.as_deref(),
-                },
-            )?;
+            authenticate(&session, endpoint, auth)?;
             let sftp = session.sftp().map_err(|_| "无法打开SFTP通道")?;
-            let target = Path::new(remote_dir);
-            let stat = sftp.stat(target).map_err(|_| "目标目录不存在或无权访问")?;
-            if !stat
-                .perm
-                .is_some_and(|mode| mode & libc::S_IFMT as u32 == libc::S_IFDIR as u32)
-            {
-                return Err("目标路径不是目录".into());
-            }
-            let mut result = UploadResult {
-                files: 0,
-                bytes: 0,
-                remote_dir: remote_dir.to_owned(),
-            };
-            for source in &local_paths {
-                let name = source.file_name().ok_or("本地路径缺少文件名")?;
-                upload_local_path(&sftp, source, &target.join(name), &mut result)?;
-            }
-            Ok(result)
+            operation(&sftp)
         })();
         let _ = socket.shutdown(Shutdown::Both);
         transfer_result
@@ -813,6 +883,153 @@ fn upload_local_path(
     result.files += 1;
     Ok(())
 }
+fn download_remote_path(
+    sftp: &ssh2::Sftp,
+    source: &Path,
+    destination: &Path,
+    target: &Path,
+) -> Result<DownloadResult, String> {
+    match fs::symlink_metadata(target) {
+        Ok(_) => return Err("本地已存在同名文件或文件夹".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err("无法检查本地保存路径".into()),
+    }
+    let mut result = DownloadResult {
+        files: 0,
+        bytes: 0,
+        local_path: target.to_string_lossy().into_owned(),
+    };
+    match remote_file_type(sftp, source)? {
+        FileType::RegularFile => {
+            let mut temporary =
+                tempfile::NamedTempFile::new_in(destination).map_err(|_| "无法创建本地临时文件")?;
+            download_file(sftp, source, temporary.as_file_mut(), &mut result)?;
+            temporary
+                .persist_noclobber(target)
+                .map_err(|error| download_destination_error(error.error))?;
+        }
+        FileType::Directory => {
+            let temporary =
+                tempfile::tempdir_in(destination).map_err(|_| "无法创建本地临时目录")?;
+            download_directory(sftp, source, temporary.path(), &mut result)?;
+            publish_download_directory(temporary.path(), target)?;
+        }
+        _ => return Err("仅支持下载普通文件和文件夹".into()),
+    }
+    Ok(result)
+}
+
+fn remote_file_type(sftp: &ssh2::Sftp, path: &Path) -> Result<FileType, String> {
+    sftp.lstat(path)
+        .map(|stat| stat.file_type())
+        .map_err(|_| "远端路径不存在或无权访问".into())
+}
+
+fn download_directory(
+    sftp: &ssh2::Sftp,
+    source: &Path,
+    staging: &Path,
+    result: &mut DownloadResult,
+) -> Result<(), String> {
+    let mut directories = vec![(source.to_owned(), staging.to_owned())];
+    let mut entries = 1;
+    while let Some((remote_dir, local_dir)) = directories.pop() {
+        for (entry, _) in sftp.readdir(&remote_dir).map_err(|_| "读取远端目录失败")? {
+            let name = entry.file_name().ok_or("远端返回了无效文件名")?;
+            let mut components = Path::new(name).components();
+            if !matches!(components.next(), Some(Component::Normal(_)))
+                || components.next().is_some()
+            {
+                return Err("远端返回了无效文件名".into());
+            }
+            entries += 1;
+            if entries > MAX_DOWNLOAD_ENTRIES {
+                return Err("下载文件和目录总数超过10000个上限".into());
+            }
+            let remote = remote_dir.join(name);
+            let local = local_dir.join(name);
+            match remote_file_type(sftp, &remote)? {
+                FileType::Directory => {
+                    fs::create_dir(&local).map_err(|_| "无法创建本地子目录")?;
+                    directories.push((remote, local));
+                }
+                FileType::RegularFile => {
+                    let mut file = fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(local)
+                        .map_err(|_| "无法创建本地文件")?;
+                    download_file(sftp, &remote, &mut file, result)?;
+                }
+                _ => return Err("远端目录包含符号链接或不支持的文件类型".into()),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn download_file(
+    sftp: &ssh2::Sftp,
+    source: &Path,
+    output: &mut File,
+    result: &mut DownloadResult,
+) -> Result<(), String> {
+    let mut input = sftp.open(source).map_err(|_| "打开远端文件失败")?;
+    let mut buffer = [0u8; 128 * 1024];
+    loop {
+        let count = input.read(&mut buffer).map_err(|_| "读取远端文件失败")?;
+        if count == 0 {
+            break;
+        }
+        let bytes = result.bytes + count as u64;
+        if bytes > MAX_DOWNLOAD_BYTES {
+            return Err("下载总大小超过20GiB上限".into());
+        }
+        output
+            .write_all(&buffer[..count])
+            .map_err(|_| "写入本地文件失败")?;
+        result.bytes = bytes;
+    }
+    result.files += 1;
+    Ok(())
+}
+
+fn publish_download_directory(staging: &Path, target: &Path) -> Result<(), String> {
+    fs::create_dir(target).map_err(download_destination_error)?;
+    let mut moved = Vec::new();
+    let publish = (|| -> std::io::Result<()> {
+        for entry in fs::read_dir(staging)? {
+            let entry = entry?;
+            let from = entry.path();
+            let to = target.join(entry.file_name());
+            match fs::symlink_metadata(&to) {
+                Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            fs::rename(&from, &to)?;
+            moved.push((from, to));
+        }
+        Ok(())
+    })();
+    if let Err(error) = publish {
+        for (from, to) in moved.into_iter().rev() {
+            let _ = fs::rename(to, from);
+        }
+        let _ = fs::remove_dir(target);
+        return Err(download_destination_error(error));
+    }
+    Ok(())
+}
+
+fn download_destination_error(error: std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::AlreadyExists {
+        "本地已存在同名文件或文件夹".into()
+    } else {
+        "保存下载结果失败".into()
+    }
+}
+
 #[tauri::command]
 pub async fn ssh_test_probe(
     target: TestTarget,
@@ -917,6 +1134,16 @@ mod tests {
         assert!(validate_endpoint("localhost", 0, "user").is_err());
         assert!(validate_endpoint("localhost", 22, "").is_err());
         assert!(validate_endpoint("::1", 22, "user").is_ok());
+    }
+    #[test]
+    fn password_auth_reports_timeouts_and_rejections_separately() {
+        for code in [LIBSSH2_ERROR_TIMEOUT, LIBSSH2_ERROR_SOCKET_TIMEOUT] {
+            let error = ssh2::Error::from_errno(ErrorCode::Session(code));
+            assert!(password_auth_error(error).contains("认证超时"));
+        }
+        let error =
+            ssh2::Error::from_errno(ErrorCode::Session(LIBSSH2_ERROR_AUTHENTICATION_FAILED));
+        assert!(password_auth_error(error).contains("服务器拒绝认证"));
     }
     #[test]
     fn host_key_change_is_never_accepted() {

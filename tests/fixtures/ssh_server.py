@@ -16,6 +16,7 @@ logging.getLogger("paramiko").propagate = False
 expected_password='fixture-only'
 if '--password-stdin' in sys.argv:
     expected_password=json.loads(sys.stdin.readline())['password']
+password_delay = float(os.environ.get("AIC_OPS_FIXTURE_PASSWORD_DELAY", "0"))
 host_key = paramiko.RSAKey.generate(2048)
 listener = socket.socket()
 listener.bind(("127.0.0.1", 0))
@@ -44,6 +45,8 @@ class Server(paramiko.ServerInterface):
         return "password,publickey"
 
     def check_auth_password(self, username, password):
+        if password_delay:
+            time.sleep(password_delay)
         accepted = username == "fixture-user" and password == expected_password
         trace("authentication", accepted=accepted)
         return paramiko.AUTH_SUCCESSFUL if accepted else paramiko.AUTH_FAILED
@@ -71,10 +74,71 @@ class Server(paramiko.ServerInterface):
         return True
 
 
+class SftpFiles(paramiko.SFTPServerInterface):
+    """Expose a temporary test directory to the loopback SSH client."""
+
+    def __init__(self, server, root):
+        super().__init__(server)
+        self.root = os.path.realpath(root)
+
+    def local(self, path):
+        local = os.path.abspath(os.path.join(self.root, path.lstrip("/")))
+        if os.path.commonpath([local, self.root]) != self.root:
+            raise PermissionError(13, "path outside fixture")
+        return local
+
+    def stat(self, path):
+        try:
+            return paramiko.SFTPAttributes.from_stat(os.stat(self.local(path)))
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def lstat(self, path):
+        try:
+            return paramiko.SFTPAttributes.from_stat(os.lstat(self.local(path)))
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def list_folder(self, path):
+        try:
+            with os.scandir(self.local(path)) as entries:
+                result = []
+                for entry in entries:
+                    stat = paramiko.SFTPAttributes.from_stat(entry.stat(follow_symlinks=False))
+                    stat.filename = entry.name
+                    result.append(stat)
+                return result
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def mkdir(self, path, attributes):
+        try:
+            os.mkdir(self.local(path), 0o755)
+            return paramiko.SFTP_OK
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+    def open(self, path, flags, attributes):
+        try:
+            mode = "rb" if flags & os.O_ACCMODE == os.O_RDONLY else "wb"
+            file = os.fdopen(os.open(self.local(path), flags, 0o644), mode)
+            handle = paramiko.SFTPHandle(flags)
+            if mode == "rb":
+                handle.readfile = file
+            else:
+                handle.writefile = file
+            return handle
+        except OSError as error:
+            return paramiko.SFTPServer.convert_errno(error.errno)
+
+
 def connection(stream, key):
     transport = paramiko.Transport(stream)
     try:
         transport.add_server_key(key)
+        sftp_root = os.environ.get("AIC_OPS_FIXTURE_SFTP_ROOT")
+        if sftp_root:
+            transport.set_subsystem_handler("sftp", paramiko.SFTPServer, SftpFiles, root=sftp_root)
         server = Server()
         transport.start_server(server=server)
         channel = transport.accept(10)

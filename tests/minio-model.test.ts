@@ -1,14 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {minioScopeKey,parentPrefix,uploadFileName,formatObjectSize,initialMinioValues} from '../src/minio-model.ts';
+import * as minio from '../src/minio-model.ts';
+import {minioScopeKey,uploadFileName,formatObjectSize,initialMinioValues} from '../src/minio-model.ts';
 
-test('directory navigation preserves full object prefixes without interpreting object keys as local paths',()=>{
- assert.equal(parentPrefix('photos/2026/'),'photos/');assert.equal(parentPrefix('photos/'),'');assert.equal(parentPrefix(''),'');
+test('upload file names preserve Unicode and distinguish Unix and Windows path separators',()=>{
  assert.equal(uploadFileName('/home/fixture/中文 report.txt'),'中文 report.txt');assert.equal(uploadFileName('/chosen/a\\b.txt'),'a\\b.txt');assert.equal(uploadFileName('C:\\files\\report.txt'),'report.txt');
  assert.throws(()=>uploadFileName('/home/folder/'));assert.throws(()=>uploadFileName('/home/folder/..'));
 });
-test('object selection and pagination distinguish bucket, prefix and cursor',()=>{
- assert.notEqual(minioScopeKey('a','b','c'),minioScopeKey('a','bc',''));assert.notEqual(minioScopeKey('a','','x'),minioScopeKey('a','','y'));
+test('breadcrumbs keep exact S3 prefixes and include the bucket list',()=>{
+ assert.deepEqual(minio.minioBreadcrumbs('',''),[{label:'存储桶',bucket:'',prefix:''}]);
+ assert.deepEqual(minio.minioBreadcrumbs('photos','中文//2026/partial'),[
+  {label:'存储桶',bucket:'',prefix:''},
+  {label:'photos',bucket:'photos',prefix:''},
+  {label:'中文',bucket:'photos',prefix:'中文/'},
+  {label:'（空目录名）',bucket:'photos',prefix:'中文//'},
+  {label:'2026',bucket:'photos',prefix:'中文//2026/'},
+  {label:'partial',bucket:'photos',prefix:'中文//2026/partial'},
+ ]);
+});
+test('directory scope distinguishes bucket and exact prefix',()=>{
+ assert.notEqual(minioScopeKey('ab','c'),minioScopeKey('a','bc'));assert.notEqual(minioScopeKey('a','x'),minioScopeKey('a','x/'));
  assert.equal(formatObjectSize(0),'0 B');assert.equal(formatObjectSize(1024),'1.0 KiB');
 });
 test('new MinIO connection defaults are usable without exposing saved keys',()=>{

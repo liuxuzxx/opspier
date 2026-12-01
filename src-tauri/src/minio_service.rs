@@ -17,11 +17,14 @@ use uuid::Uuid;
 #[path = "minio_transfer.rs"]
 pub mod transfer;
 pub use transfer::TransferView;
+#[path = "minio_preview.rs"]
+pub mod preview;
 
 const INVALID: &str = "MinIO 配置无效，请检查 API 地址、Region 和桶名称";
 const MISSING: &str = "桶或对象不存在（HTTP 404）";
 const DENIED: &str = "MinIO 拒绝访问（HTTP 403），请检查密钥与桶/对象权限";
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
+const OBJECT_PAGE_SIZE: u16 = 20;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MinioSettings {
@@ -103,10 +106,12 @@ impl Runtime {
 struct ServiceState {
     sessions: HashMap<String, Arc<Runtime>>,
     jobs: HashMap<String, Arc<transfer::TransferJob>>,
+    previews: HashMap<String, preview::Media>,
 }
 #[derive(Default)]
 pub struct MinioService {
-    state: Mutex<ServiceState>,
+    state: Arc<Mutex<ServiceState>>,
+    preview_listener: tokio::sync::OnceCell<std::net::SocketAddr>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -195,7 +200,7 @@ async fn object_page(
         .region(Some(runtime.region()?))
         .prefix(Some(prefix.to_owned()))
         .delimiter(Some("/".into()))
-        .max_keys(Some(200))
+        .max_keys(Some(OBJECT_PAGE_SIZE))
         .continuation_token(cursor)
         .build();
     let result = tokio::time::timeout(PAGE_TIMEOUT, async {
@@ -205,8 +210,8 @@ async fn object_page(
     .map_err(|_| "MinIO 对象列表请求超时")?
     .ok_or("MinIO 未返回对象列表")?
     .map_err(sdk_error)?;
-    if result.contents.len() > 200 {
-        return Err("MinIO 返回的对象数超过单页上限".into());
+    if result.contents.len() > usize::from(OBJECT_PAGE_SIZE) {
+        return Err(format!("MinIO 返回的对象数超过单页上限 {OBJECT_PAGE_SIZE}"));
     }
     if result.is_truncated && result.next_continuation_token.is_none() {
         return Err("MinIO 返回的分页游标缺失，请重新刷新".into());
@@ -331,6 +336,7 @@ impl MinioService {
             return Err("仍有文件正在传输，请完成或取消传输后关闭连接".into());
         }
         state.sessions.remove(id);
+        state.previews.retain(|_, p| p.session_id != id);
         state.jobs.retain(|_, j| j.session_id != id);
         Ok(())
     }

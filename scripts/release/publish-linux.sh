@@ -7,6 +7,12 @@ assets=(
   "release-assets/OpsPier_${RELEASE_VERSION}_linux_x86_64.deb"
   "release-assets/SHA256SUMS-linux-x86_64.txt"
 )
+portable_notes=""
+if [[ "${INCLUDE_PORTABLE:-false}" == true ]]; then
+  portable="OpsPier_${RELEASE_VERSION}_linux_x86_64_portable.tar.gz"
+  assets+=("release-assets/$portable")
+  portable_notes="For the portable archive: extract $portable, open the extracted directory, and run ./OpsPier. No FUSE mount or package installation is needed."
+fi
 for asset in "${assets[@]}"; do test -s "$asset"; done
 (cd release-assets && sha256sum -c SHA256SUMS-linux-x86_64.txt)
 
@@ -18,7 +24,8 @@ Linux x86_64 packages for OpsPier ${RELEASE_VERSION}.
 Source tag: ${RELEASE_TAG}; commit: ${RELEASE_SHA}.
 Built on Ubuntu 22.04. Use a compatible Linux desktop (glibc 2.35 or newer).
 
-Download either the AppImage or Debian package and SHA256SUMS-linux-x86_64.txt.
+Download a Linux package and SHA256SUMS-linux-x86_64.txt.
+${portable_notes}
 Verify the downloaded package with its matching line from the checksum file.
 For AppImage: chmod +x OpsPier_${RELEASE_VERSION}_linux_x86_64.AppImage, then run it.
 For Debian/Ubuntu: sudo apt install ./OpsPier_${RELEASE_VERSION}_linux_x86_64.deb.

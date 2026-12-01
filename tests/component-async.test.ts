@@ -207,12 +207,54 @@ test('collapsing a category leaves the other categories expanded and toggles ind
  toggle('数据库');assert.equal(state['数据库'],false);assert.equal(state['主机与终端'],true);
 });
 
-test('MinIO page results cannot replace a newer bucket or directory selection',async()=>{
- let complete!:(value:unknown)=>void;let shown:any=null;let busy=false;
- const wanted={current:JSON.stringify(['photos','',''])};const generation={current:0};
- const load=handler('../src/MinioPanel.tsx','loadPage',{session:{id:'runtime'},mounted:{current:true},loadGeneration:generation,wantedRef:wanted,minioScopeKey:(...parts:string[])=>JSON.stringify(parts),setLoading:(v:boolean)=>busy=v,setError:()=>{},setPage:(v:unknown)=>shown=v,invoke:()=>new Promise(resolve=>complete=resolve)});
- const pending=load('photos','','');wanted.current=JSON.stringify(['documents','','']);complete({objects:[{key:'old.jpg'}],nextCursor:null});await pending;assert.equal(shown,null);
- const current=load('documents','','');complete({objects:[{key:'current.txt'}],nextCursor:null});await current;assert.equal(shown.objects[0].key,'current.txt');assert.equal(busy,false);
+test('MinIO appends cursor pages once and ignores a late page after switching directories',async()=>{
+ type Page={objects:{key:string}[];nextCursor:string|null};
+ type Scope={bucket:string;prefix:string;cursor:string|null};
+ const file='../src/MinioPanel.tsx';
+ const requests:{scope:Scope;complete:(value:Page)=>void}[]=[];
+ const currentPage={current:null as Page|null};
+ const currentDirectory={current:{bucket:'',prefix:''}};
+ const listRequest={current:null as symbol|null};
+ const listScroll={current:{scrollTop:80}};
+ let busy=false;
+ let error='';
+ let currentLoad:Promise<void>;
+ const setLoading=(value:boolean)=>busy=value;
+ const setListError=(value:string)=>error=value;
+ const showPage=handler(file,'showPage',{currentPage,setPage:()=>{}});
+ const loadPage=handler(file,'loadPage',{
+  session:{id:'runtime'},listRequest,currentPage,showPage,setLoading,setListError,
+  invoke:(_command:string,scope:Scope)=>new Promise<Page>(complete=>requests.push({scope,complete})),
+ });
+ const refreshObjects=handler(file,'refreshObjects',{
+  listRequest,listScroll,currentDirectory,showPage,setListError,setLoading,
+  loadPage:(...args:[string,string,string|null])=>currentLoad=loadPage(...args),
+ });
+ const navigate=handler(file,'navigate',{
+  currentDirectory,refreshObjects,setBucket:()=>{},setPrefix:()=>{},setPrefixInput:()=>{},setError:()=>{},
+ });
+ navigate('photos','folder/');
+ assert.equal(listScroll.current.scrollTop,0);
+ requests[0].complete({objects:[{key:'folder/first.jpg'}],nextCursor:'page-2'});
+ await currentLoad!;
+ const next=loadPage('photos','folder/','page-2');
+ await loadPage('photos','folder/','page-2');
+ assert.equal(requests.length,2);
+ requests[1].complete({objects:[{key:'folder/first.jpg'},{key:'folder/second.jpg'}],nextCursor:'page-3'});
+ await next;
+ assert.deepEqual(currentPage.current?.objects.map(object=>object.key),['folder/first.jpg','folder/second.jpg']);
+ const stale=loadPage('photos','folder/','page-3');
+ navigate('documents','');
+ requests[2].complete({objects:[{key:'folder/old.jpg'}],nextCursor:null});
+ await stale;
+ assert.equal(currentPage.current,null);
+ assert.equal(busy,true);
+ assert.equal(requests[3].scope.cursor,null);
+ requests[3].complete({objects:[{key:'current.txt'}],nextCursor:null});
+ await currentLoad!;
+ assert.equal(currentPage.current?.objects[0].key,'current.txt');
+ assert.equal(busy,false);
+ assert.equal(error,'');
 });
 test('MinIO save stores the complete key pair in credential input, clears it after success and never copies it into metadata',async()=>{
  let sent:any;let cleared:any;let saved=false;

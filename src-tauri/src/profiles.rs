@@ -52,6 +52,11 @@ pub(crate) struct KubeMaterial {
     pub kubeconfig: String,
 }
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HttpWorkspaceSettings {
+    pub workspace_id: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "driver", rename_all = "lowercase")]
 pub enum ProfileSettings {
     Ssh(SshSettings),
@@ -60,6 +65,7 @@ pub enum ProfileSettings {
     Kubernetes(KubeSettings),
     Minio(crate::minio_service::MinioSettings),
     Nacos(crate::nacos::NacosSettings),
+    Httpworkspace(HttpWorkspaceSettings),
 }
 impl ProfileSettings {
     pub fn driver(&self) -> &'static str {
@@ -70,6 +76,7 @@ impl ProfileSettings {
             Self::Kubernetes(_) => "kubernetes",
             Self::Minio(_) => "minio",
             Self::Nacos(_) => "nacos",
+            Self::Httpworkspace(_) => "httpworkspace",
         }
     }
     pub fn target(&self) -> String {
@@ -89,6 +96,7 @@ impl ProfileSettings {
                     .unwrap_or_default()
             }
             Self::Kubernetes(s) => format!("kubernetes:{}", s.snapshot_id),
+            Self::Httpworkspace(s) => format!("httpworkspace:{}", s.workspace_id),
             Self::Nacos(s) => serde_json::to_string(&("nacos", &s.endpoint, &s.authentication))
                 .unwrap_or_default(),
             Self::Minio(s) => {
@@ -123,6 +131,7 @@ impl ProfileSettings {
             }
             Self::Minio(s) => s.validate().is_ok(),
             Self::Nacos(s) => s.validate().is_ok(),
+            Self::Httpworkspace(s) => Uuid::parse_str(&s.workspace_id).is_ok(),
             Self::Kubernetes(s) => {
                 !s.contexts.is_empty()
                     && s.contexts.len() <= 200
@@ -472,6 +481,9 @@ impl ProfileStore {
             }
             CredentialChange::Remove => None,
             CredentialChange::Replace(material) => {
+                if matches!(&draft.settings, ProfileSettings::Httpworkspace(_)) {
+                    crate::http_debug::library::validate_document_bytes(&material)?;
+                }
                 if let ProfileSettings::Nacos(s) = &draft.settings {
                     if s.authentication != "password" {
                         return Err("未启用认证的 Nacos 不保存账号密码".into());
@@ -489,8 +501,10 @@ impl ProfileStore {
                         return Err("集群配置快照不匹配，请重新导入".into());
                     }
                 }
-                if !matches!(&draft.settings, ProfileSettings::Kubernetes(_))
-                    && material.len() > 64 * 1024
+                if !matches!(
+                    &draft.settings,
+                    ProfileSettings::Kubernetes(_) | ProfileSettings::Httpworkspace(_)
+                ) && material.len() > 64 * 1024
                 {
                     return Err("密码或口令超过64KiB上限".into());
                 }
@@ -626,6 +640,7 @@ impl ProfileStore {
                     ProfileSettings::Kubernetes(_)
                         | ProfileSettings::Minio(_)
                         | ProfileSettings::Nacos(_)
+                        | ProfileSettings::Httpworkspace(_)
                 )
             {
                 return Err("旧连接字段无效，原记录保留".into());

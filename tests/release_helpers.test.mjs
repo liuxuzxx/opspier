@@ -114,3 +114,31 @@ test('asset validation rejects wrong version, architecture and invalid AppImage'
   writeFileSync(armImage.appimage, image);
   assert.throws(() => collectAssets(armImage.input, armImage.out, '0.1.8'), /AppImage/i);
 });
+
+test('portable Linux archive preserves an executable unpacked launcher and checksum', (t) => {
+  const root = fixture(t);
+  const output = join(root, 'assets directory');
+  const extracted = join(root, 'portable check');
+  mkdirSync(output);
+  mkdirSync(extracted);
+  const base = 'OpsPier_1.1.4_linux_x86_64';
+  const appImage = `${base}.AppImage`;
+  const script = `#!/bin/sh
+set -eu
+test "$1" = --appimage-extract
+mkdir squashfs-root
+printf '%s\\n' '#!/bin/sh' 'test -d "$APPDIR"' 'printf "portable:%s" "$1"' > squashfs-root/AppRun
+chmod +x squashfs-root/AppRun
+`;
+  writeFileSync(join(output, appImage), script);
+  const manifest = 'SHA256SUMS-linux-x86_64.txt';
+  writeFileSync(join(output, manifest), execFileSync('sha256sum', [appImage], { cwd: output }));
+  const packagePath = join(output, `${base}_portable.tar.gz`);
+  const portable = new URL('../scripts/release/portable-linux.sh', import.meta.url);
+  execFileSync('bash', [decodeURIComponent(portable.pathname), output, '1.1.4'], { stdio: 'pipe' });
+  execFileSync('tar', ['-xzf', packagePath, '-C', extracted]);
+  const launcher = join(extracted, base, 'OpsPier');
+  assert.equal(execFileSync(launcher, ['argument with spaces'], { encoding: 'utf8' }), 'portable:argument with spaces');
+  const checked = execFileSync('sha256sum', ['-c', manifest], { cwd: output, encoding: 'utf8' });
+  assert.match(checked, /portable\.tar\.gz: OK/);
+});

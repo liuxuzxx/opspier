@@ -9,11 +9,12 @@ use axum::{
 };
 use std::{
     collections::BTreeMap,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 #[derive(Default)]
 struct Fixture {
     objects: Mutex<BTreeMap<String, Vec<u8>>>,
+    list_limit: AtomicUsize,
     fail_get: AtomicBool,
     slow_create: AtomicBool,
     create_seen: AtomicBool,
@@ -40,9 +41,14 @@ async fn serve(State(state): State<Arc<Fixture>>, request: Request) -> Response 
         );
     }
     if method == "GET" && uri.query().is_some_and(|s| s.contains("list-type=2")) {
+        if let Some((_, limit)) = path.query_pairs().find(|(key, _)| key == "max-keys") {
+            state
+                .list_limit
+                .store(limit.parse().unwrap(), Ordering::SeqCst);
+        }
         return xml(
             200,
-            "<ListBucketResult><Name>test-bucket</Name><Prefix></Prefix><MaxKeys>200</MaxKeys><IsTruncated>true</IsTruncated><NextContinuationToken>next-page</NextContinuationToken><Contents><Key>readme.txt</Key><LastModified>2025-01-01T00:00:00.000Z</LastModified><ETag>abc</ETag><Size>5</Size></Contents><CommonPrefixes><Prefix>photos/</Prefix></CommonPrefixes></ListBucketResult>",
+            "<ListBucketResult><Name>test-bucket</Name><Prefix></Prefix><MaxKeys>20</MaxKeys><IsTruncated>true</IsTruncated><NextContinuationToken>next-page</NextContinuationToken><Contents><Key>readme.txt</Key><LastModified>2025-01-01T00:00:00.000Z</LastModified><ETag>abc</ETag><Size>5</Size></Contents><CommonPrefixes><Prefix>photos/</Prefix></CommonPrefixes></ListBucketResult>",
         );
     }
     if method == "POST" && uri.query().is_some_and(|s| s.contains("uploads")) {
@@ -149,12 +155,13 @@ async fn wait(service: &MinioService, session: &str, id: &str) -> TransferView {
 }
 #[tokio::test]
 async fn lists_signed_buckets_and_one_object_page_with_directory_and_cursor() {
-    let (service, session, _, server) = fixture().await;
+    let (service, session, state, server) = fixture().await;
     assert_eq!(service.buckets(&session.id).await.unwrap(), ["test-bucket"]);
     let page = service
         .objects(&session.id, "test-bucket", "", None)
         .await
         .unwrap();
+    assert_eq!(state.list_limit.load(Ordering::SeqCst), 20);
     assert_eq!(page.next_cursor.as_deref(), Some("next-page"));
     assert!(
         page.objects

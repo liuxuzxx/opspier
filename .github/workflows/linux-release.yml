@@ -132,6 +132,12 @@ jobs:
           cd release-assets
           sha256sum -c SHA256SUMS-linux-x86_64.txt
 
+      - name: Build the extract-and-run x86_64 archive
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: bash release-tools/scripts/release/portable-linux.sh release-assets "$RELEASE_VERSION"
+
       - name: Publish packages to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -140,4 +146,5 @@ jobs:
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
           RELEASE_SHA: ${{ steps.release.outputs.sha }}
           IS_BACKFILL: ${{ github.event_name == 'workflow_dispatch' }}
+          INCLUDE_PORTABLE: ${{ github.event_name != 'workflow_dispatch' }}
         run: bash release-tools/scripts/release/publish-linux.sh

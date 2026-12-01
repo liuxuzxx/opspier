@@ -3,7 +3,7 @@ pub mod connections;
 mod credential_tests;
 pub mod credentials;
 pub mod db;
-pub mod http_tool;
+pub mod http_debug;
 pub mod kube_import;
 #[cfg(test)]
 mod kube_import_tests;
@@ -34,6 +34,7 @@ pub fn run() {
         .manage(db::DbService::default())
         .manage(minio_service::MinioService::default())
         .manage(nacos::NacosService::default())
+        .manage(http_debug::HttpService::default())
         .manage(kubernetes::KubeRuntimes::default())
         .setup(|app| {
             let connections = connections::Connections::open(
@@ -41,6 +42,9 @@ pub fn run() {
             )
             .map_err(std::io::Error::other)?;
             app.manage(Arc::new(connections));
+            app.manage(http_debug::library::LibraryStore::open(
+                app.path().app_config_dir()?.join("http-library-v1.json"),
+            ));
             app.manage(
                 kubectl_terminal::runtime::TerminalService::new(
                     app.path().app_cache_dir()?.join("kubectl-terminals-v1"),
@@ -59,6 +63,12 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            http_debug::http_execute,
+            http_debug::http_cancel,
+            http_debug::library::http_library_list,
+            http_debug::library::http_library_load,
+            http_debug::library::http_library_save,
+            http_debug::library::http_library_remove,
             connections::kube_test_connection,
             connections::profiles_list,
             connections::profiles_test_nacos,
@@ -80,6 +90,8 @@ pub fn run() {
             connections::profiles_connect_minio,
             minio_service::minio_buckets,
             minio_service::minio_objects,
+            minio_service::preview::minio_preview,
+            minio_service::preview::minio_close_preview,
             minio_service::transfer::minio_upload,
             minio_service::transfer::minio_download,
             minio_service::transfer::minio_transfer,
@@ -97,6 +109,7 @@ pub fn run() {
             connections::profiles_probe_ssh,
             connections::profiles_connect_ssh,
             connections::profiles_upload_ssh,
+            connections::profiles_download_ssh,
             connections::profiles_open_kube,
             ssh::ssh_test_probe,
             ssh::ssh_test_authenticate,
@@ -139,7 +152,6 @@ pub fn run() {
             kubernetes::kube_logs_stop,
             kubernetes::kube_stop,
             kubernetes::kube_close,
-            http_tool::http_tool_request,
         ])
         .build(tauri::generate_context!())
         .expect("OpsPier 桌面启动失败")

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Alert, Badge, Button, Input, Modal, Select, Space, Tag, Typography } from 'antd';
+import { Alert, Badge, Button, Dropdown, Input, Modal, Select, Space, Tag, Typography } from 'antd';
+import { DownOutlined } from '@ant-design/icons';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
@@ -10,12 +11,18 @@ import { connectionState, formatEndpoint } from './model';
 export type SshSession = { id: string; name: string; profileId: string; revision: number; endpoint: {host:string;port:number;username:string}; status: string };
 type Result = { data: number[]; status: string; queuedBytes: number };
 type UploadSelection = { kind: 'file'|'folder'; paths: string[] };
+type DownloadSelection = { remotePath: string; localDir: string };
+type TransferResult = { files: number; bytes: number };
+type DownloadResult = TransferResult & { localPath: string };
 function TerminalPane({session, visible, controls, onStatus, onClose}:{session:SshSession;visible:boolean;controls:ReactNode;onStatus:(id:string,status:string)=>void;onClose:()=>void}) {
  const element=useRef<HTMLDivElement>(null); const terminal=useRef<Terminal|null>(null); const active=useRef(visible);active.current=visible;
  const [localError,setLocalError]=useState('');
  const [upload,setUpload]=useState<UploadSelection|null>(null);
  const [remoteDir,setRemoteDir]=useState('.');
- const [uploading,setUploading]=useState(false);
+ const [download,setDownload]=useState<DownloadSelection|null>(null);
+ const [transferring,setTransferring]=useState(false);
+ const [success,setSuccess]=useState('');
+ const connected=session.status==='connected';
  const state=connectionState(session.status);
  const chooseUpload=async(kind:'file'|'folder')=>{
   try {
@@ -25,13 +32,47 @@ function TerminalPane({session, visible, controls, onStatus, onClose}:{session:S
   }catch{setLocalError('打开本地文件选择器失败');}
  };
  const startUpload=async()=>{
-  if(!upload||session.status!=='connected')return;
-  setUploading(true);setLocalError('');
+  if(!upload||!connected||transferring)return;
+  setTransferring(true);setLocalError('');setSuccess('');
   try{
-   const result=await invoke<{files:number;bytes:number;remoteDir:string}>('profiles_upload_ssh',{id:session.profileId,revision:session.revision,paths:upload.paths,remoteDir:remoteDir.trim()||'.'});
-   setUpload(null);setRemoteDir('.');setLocalError(`上传完成：${result.files} 个文件，${result.bytes} 字节`);
+   const result=await invoke<TransferResult>('profiles_upload_ssh',{id:session.profileId,revision:session.revision,paths:upload.paths,remoteDir:remoteDir.trim()||'.'});
+   setUpload(null);setRemoteDir('.');setSuccess(`上传完成：${result.files} 个文件，${result.bytes} 字节`);
   }catch(error){setLocalError(`上传失败：${String(error)}`);}
-  finally{setUploading(false);}
+  finally{setTransferring(false);}
+ };
+ const chooseDownloadDirectory=async()=>{
+  try {
+   const directory=await open({title:'选择本地保存目录',directory:true});
+   if(typeof directory==='string')setDownload(current=>current&&{...current,localDir:directory});
+  }catch{setLocalError('打开本地目录选择器失败');}
+ };
+ const startDownload=async()=>{
+  if(!download||!download.remotePath.trim()||!download.localDir||!connected||transferring)return;
+  setTransferring(true);setLocalError('');setSuccess('');
+  try{
+   const result=await invoke<DownloadResult>('profiles_download_ssh',{
+    id:session.profileId,revision:session.revision,remotePath:download.remotePath,localDir:download.localDir,
+   });
+   setDownload(null);
+   setSuccess(`下载完成：${result.files} 个文件，${result.bytes} 字节，已保存到 ${result.localPath}`);
+  }catch(error){setLocalError(`下载失败：${String(error)}`);}
+  finally{setTransferring(false);}
+ };
+ const terminalAction=(key:string)=>{
+  switch(key){
+   case 'upload-file': void chooseUpload('file');break;
+   case 'upload-folder': void chooseUpload('folder');break;
+   case 'download': setDownload({remotePath:'',localDir:''});break;
+   case 'copy': {
+    const text=terminal.current?.getSelection();
+    if(text)void writeText(text).catch(()=>setLocalError('复制失败'));
+    break;
+   }
+   case 'paste': void readText().then(text=>{if(text)terminal.current?.paste(text);})
+    .catch(()=>setLocalError('粘贴失败'));break;
+   case 'clear': terminal.current?.clear();break;
+   case 'close': onClose();break;
+  }
  };
  useEffect(()=>{
   const term=new Terminal({cursorBlink:true,scrollback:5000,fontSize:14,fontFamily:'"DejaVu Sans Mono", "Noto Sans Mono CJK SC", monospace',theme:{background:'#111720',foreground:'#d7e1ee',cursor:'#63b8ff'},allowProposedApi:false});
@@ -62,16 +103,45 @@ function TerminalPane({session, visible, controls, onStatus, onClose}:{session:S
  },[session.id]);
  return <div className="terminal-pane" style={{display:visible?'flex':'none'}} data-testid="ssh-pane">
   <div className="terminal-toolbar"><Space className="terminal-summary" size={8}>{controls}<Badge status={session.status==='connected'?'success':session.status==='connecting'?'processing':session.status==='disconnected'?'default':'error'}/><Tag color={state.color} data-testid="ssh-status">{state.label}</Tag><Typography.Text className="terminal-endpoint" data-testid="ssh-endpoint" title={formatEndpoint(session.endpoint.username,session.endpoint.host,session.endpoint.port)}>{formatEndpoint(session.endpoint.username,session.endpoint.host,session.endpoint.port)}</Typography.Text></Space><Space size={4}>
-   <Button size="small" disabled={session.status!=='connected'} onClick={()=>void chooseUpload('file')}>上传文件</Button>
-   <Button size="small" disabled={session.status!=='connected'} onClick={()=>void chooseUpload('folder')}>上传文件夹</Button>
-   <Button size="small" onClick={()=>{const text=terminal.current?.getSelection();if(text)void writeText(text).catch(()=>setLocalError('复制失败'));}}>复制</Button>
-   <Button size="small" disabled={session.status!=='connected'} onClick={()=>void readText().then(text=>{if(text)terminal.current?.paste(text);}).catch(()=>setLocalError('粘贴失败'))}>粘贴</Button>
-   <Button size="small" onClick={()=>terminal.current?.clear()}>清屏</Button><Button size="small" danger onClick={onClose}>关闭</Button>
-  </Space></div>{localError&&<Alert type="warning" message={localError} closable onClose={()=>setLocalError('')}/>}
-  <Modal open={!!upload} title={upload?.kind==='file'?'上传文件':'上传文件夹'} okText="开始上传" cancelText="取消" confirmLoading={uploading} onOk={()=>void startUpload()} onCancel={()=>{if(!uploading)setUpload(null);}}>
+   <Dropdown trigger={['click']} menu={{
+    items:[
+     {key:'upload-file',label:'上传文件',disabled:!connected||transferring},
+     {key:'upload-folder',label:'上传文件夹',disabled:!connected||transferring},
+     {key:'download',label:'下载文件或文件夹',disabled:!connected||transferring},
+     {type:'divider'},
+     {key:'copy',label:'复制'},
+     {key:'paste',label:'粘贴',disabled:!connected},
+     {key:'clear',label:'清屏'},
+     {key:'close',label:'关闭连接',danger:true},
+    ],
+    onClick:({key})=>terminalAction(key),
+   }}>
+    <Button size="small" aria-haspopup="menu" data-testid="ssh-actions">操作 <DownOutlined/></Button>
+   </Dropdown>
+  </Space></div>
+  {localError&&<Alert type="warning" message={localError} closable onClose={()=>setLocalError('')}/>}
+  {success&&<Alert type="success" message={success} closable onClose={()=>setSuccess('')}/>}
+  <Modal open={!!upload} title={upload?.kind==='file'?'上传文件':'上传文件夹'} okText="开始上传" cancelText="取消"
+   confirmLoading={transferring} okButtonProps={{disabled:!connected}}
+   onOk={()=>void startUpload()} onCancel={()=>{if(!transferring)setUpload(null);}}>
    <Typography.Paragraph type="secondary">已选择 {upload?.paths.length??0} 项，文件夹会保留目录结构。</Typography.Paragraph>
    <Typography.Text>目标目录</Typography.Text>
-   <Input value={remoteDir} onChange={event=>setRemoteDir(event.target.value)} placeholder=".（当前连接目录）" disabled={uploading}/>
+   <Input aria-label="远端目标目录" value={remoteDir} onChange={event=>setRemoteDir(event.target.value)}
+    placeholder=".（远端 SFTP 起始目录）" disabled={transferring}/>
+  </Modal>
+  <Modal open={!!download} title="下载文件或文件夹" okText="开始下载" cancelText="取消"
+   confirmLoading={transferring} okButtonProps={{disabled:!connected||!download?.remotePath.trim()||!download?.localDir}}
+   onOk={()=>void startDownload()} onCancel={()=>{if(!transferring)setDownload(null);}}>
+   <Space orientation="vertical" style={{width:'100%'}} data-testid="ssh-download-dialog">
+    <Typography.Text>远端路径</Typography.Text>
+    <Input aria-label="远端路径" value={download?.remotePath??''} placeholder="/path/to/file-or-folder"
+     onChange={event=>setDownload(current=>current&&{...current,remotePath:event.target.value})} disabled={transferring}/>
+    <Typography.Text>本地保存目录</Typography.Text>
+    <Space.Compact block>
+     <Input aria-label="本地保存目录" value={download?.localDir??''} readOnly placeholder="请选择保存目录"/>
+     <Button onClick={()=>void chooseDownloadDirectory()} disabled={transferring}>选择目录</Button>
+    </Space.Compact>
+   </Space>
   </Modal>
   <div className="terminal-host" ref={element}/>
  </div>;

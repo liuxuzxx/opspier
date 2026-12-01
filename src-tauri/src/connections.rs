@@ -185,6 +185,9 @@ fn apply_save(
     draft: ProfileDraft,
     input: CredentialInput,
 ) -> Result<MutationReceipt, String> {
+    if matches!(draft.settings, ProfileSettings::Httpworkspace(_)) {
+        return Err("HTTP集合请使用专用保存命令".into());
+    }
     let change = match input {
         CredentialInput::Keep => CredentialChange::Keep,
         CredentialInput::Remove => CredentialChange::Remove,
@@ -247,7 +250,11 @@ fn apply_save(
 pub async fn profiles_list(
     state: tauri::State<'_, Arc<Connections>>,
 ) -> Result<ProfileListing, String> {
-    state.store.list()
+    let mut listing = state.store.list()?;
+    listing
+        .profiles
+        .retain(|p| !matches!(p.settings, ProfileSettings::Httpworkspace(_)));
+    Ok(listing)
 }
 #[tauri::command]
 pub async fn profiles_save(
@@ -546,6 +553,7 @@ pub async fn profiles_connect_ssh(
     }
     Ok(session)
 }
+
 #[tauri::command]
 pub async fn profiles_upload_ssh(
     state: tauri::State<'_, Arc<Connections>>,
@@ -580,6 +588,42 @@ pub async fn profiles_upload_ssh(
     .await
     .map_err(|_| "文件上传任务已停止")?
 }
+
+#[tauri::command]
+pub async fn profiles_download_ssh(
+    state: tauri::State<'_, Arc<Connections>>,
+    service: tauri::State<'_, Arc<SshService>>,
+    id: String,
+    revision: u64,
+    remote_path: String,
+    local_dir: String,
+) -> Result<crate::ssh::DownloadResult, String> {
+    let resolved = resolve(&state, id, revision).await?;
+    let ProfileSettings::Ssh(settings) = resolved.profile.settings else {
+        return Err("连接类型不是SSH".into());
+    };
+    let secret = password(resolved.secret)?;
+    let key = settings.authentication == "key";
+    let endpoint = Endpoint {
+        host: settings.host,
+        port: settings.port,
+        username: settings.username,
+    };
+    let service = service.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        service.download(
+            endpoint,
+            if key { None } else { Some(secret.clone()) },
+            if key { settings.private_key_path } else { None },
+            if key { Some(secret) } else { None },
+            remote_path,
+            local_dir,
+        )
+    })
+    .await
+    .map_err(|_| "文件下载任务已停止")?
+}
+
 fn saved_kube_context(
     settings: &crate::profiles::KubeSettings,
     requested: Option<&str>,

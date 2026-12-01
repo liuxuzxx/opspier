@@ -4,6 +4,7 @@
 
 - `OpsPier_<版本>_linux_x86_64.AppImage`
 - `OpsPier_<版本>_linux_x86_64.deb`
+- `OpsPier_<版本>_linux_x86_64_portable.tar.gz`（正常新版本发布）
 - `SHA256SUMS-linux-x86_64.txt`
 
 使用 GitHub 自动提供的 `GITHUB_TOKEN`，权限仅为 `contents: write`，无需个人令牌。构建、源码版本、包元数据或校验和检查失败时不会发布新 Release。新 Release 在三个附件均上传后才从草稿发布；已有公开 Release 的说明和其他平台附件保留，重跑替换同名 Linux 附件。
@@ -38,6 +39,11 @@ sha256sum --ignore-missing -c SHA256SUMS-linux-x86_64.txt
 # AppImage：将 <版本> 替换为实际版本号。
 chmod +x OpsPier_<版本>_linux_x86_64.AppImage
 ./OpsPier_<版本>_linux_x86_64.AppImage
+
+# 便携包：解压后直接运行，AppDir 与启动文件放在一起。
+tar -xzf OpsPier_<版本>_linux_x86_64_portable.tar.gz
+cd OpsPier_<版本>_linux_x86_64
+./OpsPier
 
 # Debian/Ubuntu：由 apt 安装依赖和桌面入口。
 sudo apt install ./OpsPier_<版本>_linux_x86_64.deb

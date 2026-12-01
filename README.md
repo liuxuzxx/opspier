@@ -1,46 +1,52 @@
 # OpsPier
 
-OpsPier 1.0.0 是一个桌面运维工作台，集中管理远程终端、数据库、Kubernetes 集群、Nacos 配置与注册信息和 MinIO 对象存储。
+[简体中文](README.zh-CN.md) · [Download](https://github.com/liuxuzxx/opspier/releases)
 
-## 技术栈
+OpsPier is a desktop operations workbench for SSH, Kubernetes, Nacos, MySQL, Apache Doris, and MinIO. Keep connections organized and switch between terminals, resources, and developer tools in one window.
 
-- 桌面框架：Tauri 2、Rust。
-- 界面：React 19、TypeScript、Ant Design 6、Vite。
-- 终端：xterm.js、SSH2、portable-pty。
-- 数据库：SQLx、SQLParser。
-- Kubernetes：kube-rs、k8s-openapi。
-- 对象存储：MinIO Rust SDK。
-- 凭据保存：操作系统安全凭据库，目前支持 Linux Secret Service。
+![OpsPier HTTP request debugger showing a sample JSON health response](refs/README/img-2.png)
 
-## 已有功能
+## Download for Linux x86_64
 
-- 连接分类管理、连接测试和状态展示；连接列表及各分类支持独立收起与展开。
-- SSH 密码及私钥认证、主机指纹校验、终端分屏和复制粘贴。
-- MySQL / Apache Doris 库表浏览、字段与索引查看、只读 SQL、分页、查询取消和 CSV 导出。新建连接自动协商 TLS，默认数据库可选。
-- Kubernetes 配置文件导入及粘贴、Context 和命名空间选择、资源搜索、后台刷新、CRD、YAML 和 Pod 日志查看。
-- Kubernetes 本地 kubectl 交互终端：需要本机已有 kubectl，Linux 使用无用户启动脚本的 bash；支持 logs -f、watch、exec -it、Ctrl+C、resize、Tab 与会话内历史。资源与终端视图切换保留进程；Context 切换结束旧终端并需重新打开。
-- 终端只导出当前 Context 及其引用的认证材料到私有 kubeconfig，不读取或修改用户默认集群。命名空间为空时采用 kubectl 的 default；`-A` 和其他显式参数由用户输入。命令按凭据 RBAC 执行；数据库和图形资源浏览仍只读。终端输入输出不写入诊断历史，私有文件在退出后清理。
-- Nacos 2.x 匿名或账号密码连接、命名空间/Group 查询、配置新建发布删除、历史对照与回滚；服务属性及实例启停、权重、元数据维护。写入需确认，防陈旧预检并读回核验；不确定结果不自动重发。实例元数据按服务端覆盖合并语义支持新增、修改，保留现有键；已有配置发布使用服务端 CAS；新建、删除及服务/实例 API 仅能写前预检，预检后的并发变更仍需人工协调。
-- MinIO 桶与对象浏览、分页、文件选择及拖入上传、下载和单对象删除；同名覆盖与删除前确认。
-- 使用系统凭据库保存密码和认证材料，重开连接时无需重复输入。
+Get the packages and `SHA256SUMS-linux-x86_64.txt` from [GitHub Releases](https://github.com/liuxuzxx/opspier/releases). The packages target Ubuntu 22.04 and compatible Linux desktops.
 
-## 界面示例
+| Package | How to start |
+| --- | --- |
+| Portable `.tar.gz` | Extract it and run `./OpsPier` inside the extracted directory. |
+| AppImage | Make the file executable and run it. |
+| Debian `.deb` | Install it with `sudo apt install ./<package>.deb` and open OpsPier from the application menu. |
 
-下面的截图来自隔离测试数据，仅用于展示界面布局，不包含生产地址、账号或凭据。
+To verify a downloaded package, run `sha256sum --ignore-missing -c SHA256SUMS-linux-x86_64.txt` in the download directory.
 
-![Nacos 配置查询与关键字筛选](docs/assets/nacos-layout.png)
+## What you can do
 
-## 1.0.0 发布内容
+- **SSH and SFTP** — Open password- or key-authenticated terminals, verify host fingerprints, split terminal panes, and upload or download files and directories from the terminal menu.
+- **Kubernetes and Nacos** — Browse cluster resources, YAML, and pod logs. Open an interactive terminal with your local `kubectl`. Manage Nacos configurations, services, and instances, with confirmations and read-back checks for changes.
+- **MySQL and Apache Doris** — Browse schemas and indexes, run read-only SQL, cancel queries, and export results to CSV.
+- **MinIO** — Browse buckets and folders, preview objects, and upload, download, or delete files.
+- **HTTP and developer tools** — Debug HTTP requests with tabs, collections, and environments. Import cURL or local OpenAPI descriptions. Format and convert common data formats, inspect JSON trees, test regular expressions, and preview Markdown.
 
-- 增加 Nacos 2.x 配置、服务和实例管理。
-- 增加 Kubernetes 交互终端，并保留 Context、命名空间和会话隔离。
-- 增加格式化工具和 HTTP 请求调试工具。
-- 增加 Linux x86_64 AppImage、Debian 包和 SHA256 校验文件的 GitHub Actions 发布流程。
+Saved connection credentials use the system credential store.
 
-## 计划功能
+## Screenshots
 
-- Windows 完整安装包与实机兼容性验证。
-- Windows 兼容适配及安全凭据保存。
-- 增加 Oracle、SQL Server、SQLite 和 Elasticsearch 支持。
-- 增加 RustFS、NFS 等存储服务管理。
-- 持续完善连接诊断、资源检索和工作区交互。
+### SSH file transfers
+
+![OpsPier SSH terminal with the SFTP operations menu open](refs/README/img-1.png)
+
+### Developer toolbox
+
+![OpsPier developer toolbox formatting sample JSON](refs/README/img-3.png)
+
+## Development
+
+OpsPier uses Tauri 2, Rust, React, TypeScript, and Vite.
+
+```bash
+npm ci
+npm test
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml --locked
+```
+
+The native build needs the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/). See the [Linux release guide](scripts/release/README.md) for packaging and SSH test dependencies.
