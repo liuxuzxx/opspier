@@ -546,6 +546,40 @@ pub async fn profiles_connect_ssh(
     }
     Ok(session)
 }
+#[tauri::command]
+pub async fn profiles_upload_ssh(
+    state: tauri::State<'_, Arc<Connections>>,
+    service: tauri::State<'_, Arc<SshService>>,
+    id: String,
+    revision: u64,
+    paths: Vec<String>,
+    remote_dir: String,
+) -> Result<crate::ssh::UploadResult, String> {
+    let resolved = resolve(&state, id, revision).await?;
+    let ProfileSettings::Ssh(settings) = resolved.profile.settings else {
+        return Err("连接类型不是SSH".into());
+    };
+    let secret = password(resolved.secret)?;
+    let key = settings.authentication == "key";
+    let endpoint = Endpoint {
+        host: settings.host,
+        port: settings.port,
+        username: settings.username,
+    };
+    let service = service.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        service.upload(
+            endpoint,
+            if key { None } else { Some(secret.clone()) },
+            if key { settings.private_key_path } else { None },
+            if key { Some(secret) } else { None },
+            paths,
+            remote_dir,
+        )
+    })
+    .await
+    .map_err(|_| "文件上传任务已停止")?
+}
 fn saved_kube_context(
     settings: &crate::profiles::KubeSettings,
     requested: Option<&str>,

@@ -6,9 +6,10 @@ use serde::{Deserialize, Serialize};
 use ssh2::{HashType, Session};
 use std::{
     collections::{HashMap, VecDeque},
+    fs::{self, File},
     io::{Read, Write},
     net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -19,6 +20,8 @@ use std::{
 const MAX_OUTPUT: usize = 512 * 1024;
 const MAX_INPUT: usize = 64 * 1024;
 const MAX_SESSIONS: usize = 8;
+const MAX_UPLOAD_FILES: u64 = 10_000;
+const MAX_UPLOAD_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 #[derive(Default)]
 struct Output {
     chunks: VecDeque<Vec<u8>>,
@@ -160,6 +163,13 @@ pub struct PollResult {
     data: Vec<u8>,
     status: String,
     queued_bytes: usize,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadResult {
+    files: u64,
+    bytes: u64,
+    remote_dir: String,
 }
 fn validate_endpoint(host: &str, port: u16, user: &str) -> Result<(), String> {
     if host.is_empty()
@@ -667,6 +677,141 @@ impl SshService {
         self.sessions.lock().map_err(|_| "SSH状态错误")?.remove(id);
         Ok(())
     }
+
+    pub(crate) fn upload(
+        &self,
+        endpoint: Endpoint,
+        password: Option<String>,
+        private_key_path: Option<String>,
+        passphrase: Option<String>,
+        paths: Vec<String>,
+        remote_dir: String,
+    ) -> Result<UploadResult, String> {
+        if paths.is_empty() || paths.len() > 128 {
+            return Err("请选择1到128个本地文件或文件夹".into());
+        }
+        let remote_dir = remote_dir.trim();
+        if remote_dir.is_empty()
+            || remote_dir.len() > 4096
+            || remote_dir.chars().any(char::is_control)
+        {
+            return Err("目标目录无效".into());
+        }
+        let local_paths = paths.into_iter().map(PathBuf::from).collect::<Vec<_>>();
+        for path in &local_paths {
+            validate_local_upload_path(path)?;
+        }
+        let (session, socket) = handshake(&endpoint)?;
+        let transfer_result = (|| {
+            let expected = self
+                .pins
+                .lock()
+                .map_err(|_| "SSH状态错误")?
+                .get(&pin_key(&endpoint))
+                .cloned()
+                .ok_or("当前主机尚未建立可信连接，请先打开主机")?;
+            verify_fingerprint(&expected, &fingerprint(&session)?)?;
+            authenticate(
+                &session,
+                &endpoint,
+                AuthMaterial {
+                    password: password.as_deref(),
+                    private_key: None,
+                    private_key_path: private_key_path.as_deref(),
+                    passphrase: passphrase.as_deref(),
+                },
+            )?;
+            let sftp = session.sftp().map_err(|_| "无法打开SFTP通道")?;
+            let target = Path::new(remote_dir);
+            let stat = sftp.stat(target).map_err(|_| "目标目录不存在或无权访问")?;
+            if !stat
+                .perm
+                .is_some_and(|mode| mode & libc::S_IFMT as u32 == libc::S_IFDIR as u32)
+            {
+                return Err("目标路径不是目录".into());
+            }
+            let mut result = UploadResult {
+                files: 0,
+                bytes: 0,
+                remote_dir: remote_dir.to_owned(),
+            };
+            for source in &local_paths {
+                let name = source.file_name().ok_or("本地路径缺少文件名")?;
+                upload_local_path(&sftp, source, &target.join(name), &mut result)?;
+            }
+            Ok(result)
+        })();
+        let _ = socket.shutdown(Shutdown::Both);
+        transfer_result
+    }
+}
+
+fn validate_local_upload_path(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("本地路径必须是绝对路径".into());
+    }
+    let metadata = fs::symlink_metadata(path).map_err(|_| "无法读取本地文件或文件夹")?;
+    if metadata.file_type().is_symlink() {
+        return Err("不支持上传符号链接".into());
+    }
+    if !metadata.is_file() && !metadata.is_dir() {
+        return Err("仅支持普通文件和文件夹".into());
+    }
+    Ok(())
+}
+
+fn upload_local_path(
+    sftp: &ssh2::Sftp,
+    source: &Path,
+    target: &Path,
+    result: &mut UploadResult,
+) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(source).map_err(|_| "读取本地文件失败")?;
+    if metadata.file_type().is_symlink() {
+        return Err("不支持上传符号链接".into());
+    }
+    if metadata.is_dir() {
+        if let Err(error) = sftp.mkdir(target, 0o755) {
+            let existing = sftp
+                .stat(target)
+                .map_err(|_| format!("创建远程目录失败: {error}"))?;
+            if !existing
+                .perm
+                .is_some_and(|mode| mode & libc::S_IFMT as u32 == libc::S_IFDIR as u32)
+            {
+                return Err("远程目标已存在且不是目录".into());
+            }
+        }
+        for entry in fs::read_dir(source).map_err(|_| "读取本地文件夹失败")? {
+            let entry = entry.map_err(|_| "读取本地文件夹失败")?;
+            upload_local_path(sftp, &entry.path(), &target.join(entry.file_name()), result)?;
+        }
+        return Ok(());
+    }
+    if !metadata.is_file() {
+        return Err("仅支持普通文件和文件夹".into());
+    }
+    if result.files >= MAX_UPLOAD_FILES {
+        return Err("上传文件数量超过10000个上限".into());
+    }
+    if result.bytes.saturating_add(metadata.len()) > MAX_UPLOAD_BYTES {
+        return Err("上传总大小超过20GiB上限".into());
+    }
+    let mut input = File::open(source).map_err(|_| "打开本地文件失败")?;
+    let mut output = sftp.create(target).map_err(|_| "创建远程文件失败")?;
+    let mut buffer = [0u8; 128 * 1024];
+    loop {
+        let count = input.read(&mut buffer).map_err(|_| "读取本地文件失败")?;
+        if count == 0 {
+            break;
+        }
+        output
+            .write_all(&buffer[..count])
+            .map_err(|_| "写入远程文件失败")?;
+        result.bytes += count as u64;
+    }
+    result.files += 1;
+    Ok(())
 }
 #[tauri::command]
 pub async fn ssh_test_probe(

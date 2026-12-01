@@ -83,7 +83,7 @@ export default function ConnectionManager({sidebarCollapsed=false}:{sidebarColla
     if(!trust)trust=await new Promise<boolean>(resolve=>modal.confirm({title:'核验 SSH 主机指纹',width:580,content:<Space orientation="vertical"><Typography.Text>{probe.host}:{probe.port}</Typography.Text><Typography.Text code copyable>{probe.fingerprint}</Typography.Text><Typography.Paragraph>请通过可信渠道比对主机 SHA256 指纹，核验后才会发送保存的凭据。</Typography.Paragraph></Space>,okText:'已核验并信任',cancelText:'取消连接',onOk:()=>resolve(true),onCancel:()=>resolve(false)}));
     if(!trust||!mounted.current)return;
     const id=await invoke<string>('profiles_connect_ssh',{...args,token:probe.token,trustHost:trust});
-    workspace={id,profileId:profile.id,name:profile.name,kind:'ssh',session:{id,name:profile.name,endpoint:{host:settings.host,port:settings.port,username:settings.username},status:'connected'}};
+    workspace={id,profileId:profile.id,name:profile.name,kind:'ssh',session:{id,name:profile.name,profileId:profile.id,revision:profile.revision,endpoint:{host:settings.host,port:settings.port,username:settings.username},status:'connected'}};
    }else if(settings.driver==='mysql'||settings.driver==='doris'){
     const session=await invoke<DbSession>('profiles_connect_db',args);
     workspace={id:session.id,profileId:profile.id,name:profile.name,kind:'db',session,endpoint:formatEndpoint(settings.username,settings.host,settings.port)};

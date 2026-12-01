@@ -96,6 +96,7 @@ pub fn run() {
             connections::profiles_test_db,
             connections::profiles_probe_ssh,
             connections::profiles_connect_ssh,
+            connections::profiles_upload_ssh,
             connections::profiles_open_kube,
             ssh::ssh_test_probe,
             ssh::ssh_test_authenticate,
