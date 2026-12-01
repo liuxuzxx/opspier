@@ -51,10 +51,15 @@ function files(root, extension) {
   });
 }
 
-export function collectAssets(bundleDir, outputDir, version) {
+export function collectAssets(bundleDir, outputDir, version, artifactPaths) {
   if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version ?? '')) throw new Error('Invalid asset version');
-  const appimages = files(bundleDir, '.AppImage');
-  const debs = files(bundleDir, '.deb');
+  if (artifactPaths !== undefined && (!Array.isArray(artifactPaths)
+      || artifactPaths.some((path) => typeof path !== 'string' || path === ''))) {
+    throw new Error('Expected an array of package paths from the build step');
+  }
+  const artifacts = artifactPaths?.map((path) => resolve(path));
+  const appimages = artifacts?.filter((path) => path.endsWith('.AppImage')) ?? files(bundleDir, '.AppImage');
+  const debs = artifacts?.filter((path) => path.endsWith('.deb')) ?? files(bundleDir, '.deb');
   if (appimages.length !== 1 || debs.length !== 1) throw new Error('Expected exactly one AppImage and one deb package');
   const [appimage] = appimages;
   const [deb] = debs;
@@ -90,7 +95,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const [command, root, tagOrOutput, shaOrVersion] = process.argv.slice(2);
     const result = command === 'resolve-tag' ? resolveTag(root, tagOrOutput)
       : command === 'validate-source' ? validateSource(root, tagOrOutput, shaOrVersion)
-      : command === 'collect-assets' ? collectAssets(root, tagOrOutput, shaOrVersion)
+      : command === 'collect-assets' ? collectAssets(root, tagOrOutput, shaOrVersion,
+        process.env.TAURI_ARTIFACT_PATHS === undefined ? undefined : JSON.parse(process.env.TAURI_ARTIFACT_PATHS))
       : (() => { throw new Error('Expected resolve-tag, validate-source or collect-assets'); })();
     if (command === 'resolve-tag' && process.env.GITHUB_OUTPUT) {
       appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(result).map(([key, value]) => `${key}=${value}\n`).join(''));

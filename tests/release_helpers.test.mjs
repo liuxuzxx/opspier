@@ -88,6 +88,16 @@ test('asset collection emits both packages with independent verifiable checksums
   assert.throws(() => execFileSync('sha256sum', ['-c', 'SHA256SUMS-linux-x86_64.txt'], { cwd: out, stdio: 'pipe' }));
 });
 
+test('build-reported paths select the current pair despite stale bundle files', (t) => {
+  const { input, out, appimage, deb } = bundle(t);
+  const stale = join(input, 'deb', 'OpsPier_0.1.7_amd64.deb');
+  copyFileSync(deb, stale);
+  assert.deepEqual(collectAssets(input, out, '0.1.8', [appimage, deb]), [
+    'OpsPier_0.1.8_linux_x86_64.AppImage', 'OpsPier_0.1.8_linux_x86_64.deb', 'SHA256SUMS-linux-x86_64.txt',
+  ]);
+  assert.throws(() => collectAssets(input, out, '0.1.8', [appimage, deb, stale]), /exactly one/i);
+});
+
 test('missing, empty and duplicate packages fail closed', (t) => {
   const a = bundle(t);
   rmSync(a.deb);

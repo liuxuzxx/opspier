@@ -11,6 +11,11 @@ on:
         description: 'Existing version tag to build (for example v0.1.8)'
         required: true
         type: string
+      publish_release:
+        description: 'Publish the complete release, including the portable archive'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -109,8 +114,12 @@ jobs:
         working-directory: app/src-tauri
         run: cargo test --locked
 
+      - name: Clear bundle output from older builds
+        run: rm -rf -- app/src-tauri/target/release/bundle
+
       # Build only here; incomplete bundles must never reach a Release.
       - name: Build AppImage and Debian packages
+        id: packages
         uses: tauri-apps/tauri-action@v1
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
@@ -122,18 +131,20 @@ jobs:
           uploadUpdaterSignatures: false
 
       - name: Validate source, bundles and checksums
+        working-directory: app
         env:
+          TAURI_ARTIFACT_PATHS: ${{ steps.packages.outputs.artifactPaths }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
           RELEASE_SHA: ${{ steps.release.outputs.sha }}
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: |
-          node release-tools/scripts/release/linux-release.mjs validate-source app "$RELEASE_TAG" "$RELEASE_SHA"
-          node release-tools/scripts/release/linux-release.mjs collect-assets app/src-tauri/target/release/bundle release-assets "$RELEASE_VERSION"
-          cd release-assets
+          node ../release-tools/scripts/release/linux-release.mjs validate-source . "$RELEASE_TAG" "$RELEASE_SHA"
+          node ../release-tools/scripts/release/linux-release.mjs collect-assets src-tauri/target/release/bundle ../release-assets "$RELEASE_VERSION"
+          cd ../release-assets
           sha256sum -c SHA256SUMS-linux-x86_64.txt
 
       - name: Build the extract-and-run x86_64 archive
-        if: github.event_name != 'workflow_dispatch'
+        if: github.event_name != 'workflow_dispatch' || inputs.publish_release
         env:
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: bash release-tools/scripts/release/portable-linux.sh release-assets "$RELEASE_VERSION"
@@ -145,6 +156,6 @@ jobs:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
           RELEASE_SHA: ${{ steps.release.outputs.sha }}
-          IS_BACKFILL: ${{ github.event_name == 'workflow_dispatch' }}
-          INCLUDE_PORTABLE: ${{ github.event_name != 'workflow_dispatch' }}
+          IS_BACKFILL: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish_release }}
+          INCLUDE_PORTABLE: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release }}
         run: bash release-tools/scripts/release/publish-linux.sh
