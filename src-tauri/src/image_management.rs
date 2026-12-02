@@ -287,6 +287,11 @@ fn command_error(operation: &str, data: &[u8]) -> String {
     let message = String::from_utf8_lossy(data).to_ascii_lowercase();
     let reason = if message.contains("rootless containerd not running") {
         "当前用户的 containerd 服务未启动，请检查 nerdctl 连接"
+    } else if message.contains("rootless mode")
+        && message.contains("executable file not found")
+        && (message.contains("newuidmap") || message.contains("newgidmap"))
+    {
+        "Podman rootless 模式缺少 UID/GID 映射工具，请检查 newuidmap 和 newgidmap"
     } else if message.contains("permission denied") || message.contains("access denied") {
         "权限不足，请检查本地运行时权限或仓库推送权限"
     } else if message.contains("unauthorized") || message.contains("authentication required") {
@@ -688,6 +693,23 @@ mod tests {
         assert_eq!(rows[0].digest, "sha256:bbb");
         assert_eq!(rows[1].reference, None);
         assert!(image_rows("[unexpected output]").is_err());
+    }
+
+    #[test]
+    fn reports_missing_podman_id_mapping_tools() {
+        for helper in ["newuidmap", "newgidmap"] {
+            let stderr = format!(
+                "Error: command required for rootless mode with multiple IDs: exec: \"{helper}\": executable file not found in $PATH"
+            );
+            assert_eq!(
+                command_error("读取本地镜像", stderr.as_bytes()),
+                "读取本地镜像：Podman rootless 模式缺少 UID/GID 映射工具，请检查 newuidmap 和 newgidmap"
+            );
+        }
+        assert_eq!(
+            command_error("拉取镜像", b"manifest unknown: manifest not found"),
+            "拉取镜像：镜像或标签不存在"
+        );
     }
 
     #[test]
