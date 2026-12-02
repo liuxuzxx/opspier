@@ -1,5 +1,12 @@
 # OpsPier 开发接续记录
 
+## 2026-12-02T18:34+08:00 · 补验镜像管理本机 Docker 集成
+
+- 在 `feature/1.2.0-image-management` 分支的 `e377044` 基线上增加可单独运行的本机 Docker 清单验证。
+- 镜像管理专项单元测试通过，包括 Rust 6 项、前端 2 项和 Docker 代理配置及回滚 3 项。Rust 默认全量测试 152 项通过。
+- 在 218 的 Docker Engine 29.8.2 上，OpsPier 入口返回的 90 条镜像列表记录与 Docker CLI 的名称、标签、ID、摘要和大小逐条一致。本轮 Docker 集成为只读清单验证。
+- 已配置 Linux 构建依赖时，在仓库运行 `env -u DOCKER_CONTEXT DOCKER_HOST=unix:///var/run/docker.sock cargo test --manifest-path src-tauri/Cargo.toml --locked --features external-fixtures --test docker_real -- --nocapture` 可复跑。拉取、换仓库推送和按次代理的测试仓库联调见[镜像管理验收记录](opspier-1.2.0-image-management.md)。
+
 ## 2026-12-02T18:25+08:00 · 完成镜像管理 1.2.0 接续验证
 
 - 在 `feature/1.2.0-image-management` 分支的 `6b4f4c6` 基线上复核了版本号、Podman rootless 缺少 UID/GID 映射工具的提示、回归测试和验收记录。
