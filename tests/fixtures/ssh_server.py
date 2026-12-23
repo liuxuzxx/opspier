@@ -54,6 +54,12 @@ class Server(paramiko.ServerInterface):
     def check_auth_publickey(self, username, key):
         return paramiko.AUTH_SUCCESSFUL if username == "fixture-user" and key.get_bits() >= 2048 else paramiko.AUTH_FAILED
 
+    def check_global_request(self, kind, message):
+        if kind == "keepalive@libssh2.org":
+            trace("keepalive", connection=self.connection_id)
+            return True
+        return super().check_global_request(kind, message)
+
     def check_channel_request(self, kind, channel_id):
         trace("channel")
         return paramiko.OPEN_SUCCEEDED if kind == "session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED

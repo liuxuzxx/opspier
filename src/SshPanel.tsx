@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Alert, Badge, Button, Dropdown, Input, Modal, Select, Space, Tag, Typography } from 'antd';
-import { DownOutlined } from '@ant-design/icons';
+import { DownOutlined, ReloadOutlined } from '@ant-design/icons';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
@@ -14,13 +14,14 @@ type UploadSelection = { kind: 'file'|'folder'; paths: string[] };
 type DownloadSelection = { remotePath: string; localDir: string };
 type TransferResult = { files: number; bytes: number };
 type DownloadResult = TransferResult & { localPath: string };
-function TerminalPane({session, visible, controls, onStatus, onClose}:{session:SshSession;visible:boolean;controls:ReactNode;onStatus:(id:string,status:string)=>void;onClose:()=>void}) {
+function TerminalPane({session, visible, controls, onStatus, onReconnect, onClose}:{session:SshSession;visible:boolean;controls:ReactNode;onStatus:(id:string,status:string)=>void;onReconnect:(id:string)=>Promise<void>;onClose:()=>void}) {
  const element=useRef<HTMLDivElement>(null); const terminal=useRef<Terminal|null>(null); const active=useRef(visible);active.current=visible;
  const [localError,setLocalError]=useState('');
  const [upload,setUpload]=useState<UploadSelection|null>(null);
  const [remoteDir,setRemoteDir]=useState('.');
  const [download,setDownload]=useState<DownloadSelection|null>(null);
  const [transferring,setTransferring]=useState(false);
+ const [reconnecting,setReconnecting]=useState(false);
  const [success,setSuccess]=useState('');
  const connected=session.status==='connected';
  const state=connectionState(session.status);
@@ -45,6 +46,13 @@ function TerminalPane({session, visible, controls, onStatus, onClose}:{session:S
    const directory=await open({title:'选择本地保存目录',directory:true});
    if(typeof directory==='string')setDownload(current=>current&&{...current,localDir:directory});
   }catch{setLocalError('打开本地目录选择器失败');}
+ };
+ const reconnect=async()=>{
+  if(reconnecting)return;
+  setReconnecting(true);setLocalError('');
+  try{await onReconnect(session.id);}
+  catch(error){setLocalError("重新连接失败："+String(error));}
+  finally{setReconnecting(false);}
  };
  const startDownload=async()=>{
   if(!download||!download.remotePath.trim()||!download.localDir||!connected||transferring)return;
@@ -103,6 +111,7 @@ function TerminalPane({session, visible, controls, onStatus, onClose}:{session:S
  },[session.id]);
  return <div className="terminal-pane" style={{display:visible?'flex':'none'}} data-testid="ssh-pane">
   <div className="terminal-toolbar"><Space className="terminal-summary" size={8}>{controls}<Badge status={session.status==='connected'?'success':session.status==='connecting'?'processing':session.status==='disconnected'?'default':'error'}/><Tag color={state.color} data-testid="ssh-status">{state.label}</Tag><Typography.Text className="terminal-endpoint" data-testid="ssh-endpoint" title={formatEndpoint(session.endpoint.username,session.endpoint.host,session.endpoint.port)}>{formatEndpoint(session.endpoint.username,session.endpoint.host,session.endpoint.port)}</Typography.Text></Space><Space size={4}>
+   <Button size="small" icon={<ReloadOutlined/>} loading={reconnecting} disabled={reconnecting||transferring} onClick={()=>void reconnect()} data-testid="ssh-reconnect">{session.status==='connected'?'重连':'重新连接'}</Button>
    <Dropdown trigger={['click']} menu={{
     items:[
      {key:'upload-file',label:'上传文件',disabled:!connected||transferring},
@@ -146,12 +155,12 @@ function TerminalPane({session, visible, controls, onStatus, onClose}:{session:S
   <div className="terminal-host" ref={element}/>
  </div>;
 }
-export default function SshPanel({sessions,selected,onClose}:{sessions:SshSession[];selected:string;onClose:(id:string)=>void}){
+export default function SshPanel({sessions,selected,onReconnect,onClose}:{sessions:SshSession[];selected:string;onReconnect:(id:string)=>Promise<void>;onClose:(id:string)=>void}){
  const [layout,setLayout]=useState<'tabs'|'split'>('tabs');
  const [statuses,setStatuses]=useState<Record<string,string>>({});
  const status=(id:string,value:string)=>setStatuses(old=>({...old,[id]:value}));
  const visibleIds=layout==='split'?sessions.slice(-4).map(v=>v.id):[selected||sessions[0]?.id];
  const controls=<Select aria-label="终端视图" size="small" value={layout} onChange={setLayout} options={[{value:'tabs',label:'单窗格'},{value:'split',label:'四分屏'}]} style={{width:104}}/>;
- return <main className="module-content"><div className={`terminal-grid ${layout==='split'?'split':''}`}>{sessions.map(session=><TerminalPane key={session.id} session={{...session,status:statuses[session.id]??session.status}} visible={visibleIds.includes(session.id)} controls={session.id===visibleIds[0]?controls:null} onStatus={status} onClose={()=>onClose(session.id)}/>)}</div></main>;
+ return <main className="module-content"><div className={`terminal-grid ${layout==='split'?'split':''}`}>{sessions.map(session=><TerminalPane key={session.id} session={{...session,status:statuses[session.id]??session.status}} visible={visibleIds.includes(session.id)} controls={session.id===visibleIds[0]?controls:null} onStatus={status} onReconnect={onReconnect} onClose={()=>onClose(session.id)}/>)}</div></main>;
 
 }

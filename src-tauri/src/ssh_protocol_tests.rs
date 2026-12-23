@@ -117,6 +117,50 @@ fn until(service: &SshService, id: &str, text: &str) -> Vec<u8> {
     panic!("isolated SSH output deadline exceeded");
 }
 #[test]
+fn protocol_idle_ssh_session_sends_keepalives_without_typing_into_the_pty() {
+    let directory = tempfile::tempdir().unwrap();
+    let trace_path = directory.path().join("events.jsonl");
+    let fixture = Fixture::with_trace(Some(&trace_path));
+    let service = SshService::default();
+    let probe = service.probe(fixture.endpoint()).unwrap();
+    let id = service.connect(password_request(probe.token)).unwrap();
+    until(&service, &id, "READY 中文😀\r\n");
+
+    // libssh2 may send its first keepalive immediately. Require another during idle time.
+    let deadline =
+        Instant::now() + Duration::from_secs(u64::from(SSH_KEEPALIVE_INTERVAL_SECONDS) + 12);
+    loop {
+        let page = service.poll(&id).unwrap();
+        assert_eq!(page.status, "connected");
+        assert!(
+            page.data.is_empty(),
+            "keepalive must not write into the terminal"
+        );
+        let trace = std::fs::read_to_string(&trace_path).unwrap_or_default();
+        if trace
+            .lines()
+            .filter(|line| line.contains("\"event\": \"keepalive\""))
+            .count()
+            >= 2
+        {
+            assert!(!trace.contains("\"event\": \"echo\""));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "fixture did not receive periodic SSH keepalive"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    service
+        .send(&id, Command::Input(b"still-connected\n".to_vec()))
+        .unwrap();
+    until(&service, &id, "still-connected\r\n");
+    service.disconnect(&id).unwrap();
+}
+
+#[test]
 fn protocol_password_authentication_can_outlast_the_handshake_timeout() {
     let fixture = Fixture::with_options(None, Duration::from_secs(9));
     let service = SshService::default();

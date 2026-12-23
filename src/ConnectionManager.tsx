@@ -70,21 +70,21 @@ export default function ConnectionManager({sidebarCollapsed=false}:{sidebarColla
  function removeWorkspace(id:string){setWorkspaces(old=>old.filter(w=>w.id!==id));setActive(old=>old===id?(currentWorkspaces.current.find(w=>w.id!==id)?.id??''):old);}
  async function closeWorkspace(workspace:Workspace){try{const check=closeChecks.current.get(workspace.id);if(check&&!await check())return;await closeRuntime(workspace);removeWorkspace(workspace.id);}catch(e){setError(String(e));}}
  function openTool(kind:ToolKind){const existing=currentWorkspaces.current.find(w=>w.kind===kind);if(kind==='images'&&existing){setActive(existing.id);return;}const id=`tool-${kind}-${crypto.randomUUID()}`;setWorkspaces(old=>[...old,{id,profileId:'',name:toolNames[kind],kind}]);setActive(id);}
- async function openProfile(profile:Profile,force=false,context?:string){
-  const existing=currentWorkspaces.current.find(w=>w.profileId===profile.id);if(existing&&!force){setActive(existing.id);return;}
-  if(inFlight.current.has(profile.id))return;
+ async function openProfile(profile:Profile,force=false,context?:string):Promise<boolean>{
+  const existing=currentWorkspaces.current.find(w=>w.profileId===profile.id);if(existing&&!force){setActive(existing.id);return true;}
+  if(inFlight.current.has(profile.id))return false;
   const settings=profile.settings;
-  if(requiresCredential(profile.settings)&&!profile.credentialSaved){setDialog({profile,driver:settings.driver});setError('此连接尚未保存凭据，请补充后保存。');return;}
-  if(settings.driver==='kubernetes'&&!context&&!settings.context){setContextPrompt({profile,force});return;}
+  if(requiresCredential(profile.settings)&&!profile.credentialSaved){setDialog({profile,driver:settings.driver});setError('此连接尚未保存凭据，请补充后保存。');return false;}
+  if(settings.driver==='kubernetes'&&!context&&!settings.context){setContextPrompt({profile,force});return false;}
   inFlight.current.add(profile.id);setOpening([...inFlight.current]);setError('');
   let workspace:Workspace|undefined;
   try{
    const args={id:profile.id,revision:profile.revision};
    if(settings.driver==='ssh'){
-    const probe=await invoke<Probe>('profiles_probe_ssh',args);if(!mounted.current)return;
+    const probe=await invoke<Probe>('profiles_probe_ssh',args);if(!mounted.current)return false;
     let trust=probe.trusted;
     if(!trust)trust=await new Promise<boolean>(resolve=>modal.confirm({title:'核验 SSH 主机指纹',width:580,content:<Space orientation="vertical"><Typography.Text>{probe.host}:{probe.port}</Typography.Text><Typography.Text code copyable>{probe.fingerprint}</Typography.Text><Typography.Paragraph>请通过可信渠道比对主机 SHA256 指纹，核验后才会发送保存的凭据。</Typography.Paragraph></Space>,okText:'已核验并信任',cancelText:'取消连接',onOk:()=>resolve(true),onCancel:()=>resolve(false)}));
-    if(!trust||!mounted.current)return;
+    if(!trust||!mounted.current)return false;
     const id=await invoke<string>('profiles_connect_ssh',{...args,token:probe.token,trustHost:trust});
     workspace={id,profileId:profile.id,name:profile.name,kind:'ssh',session:{id,name:profile.name,profileId:profile.id,revision:profile.revision,endpoint:{host:settings.host,port:settings.port,username:settings.username},status:'connected'}};
    }else if(settings.driver==='mysql'||settings.driver==='doris'){
@@ -99,11 +99,19 @@ export default function ConnectionManager({sidebarCollapsed=false}:{sidebarColla
     const selection=await invoke<KubeSelection>('profiles_open_kube',{...args,context:context??null});
     workspace={id:selection.sessionId,profileId:profile.id,name:profile.name,kind:'kubernetes',selection};
    }
-   if(!mounted.current){await closeRuntime(workspace);return;}
-   const opened=workspace;setWorkspaces(old=>[...old,opened]);setActive(opened.id);setContextPrompt(null);
-  }catch(e){if(mounted.current){setError(String(e));void refresh().catch(()=>{});}}
+   if(!mounted.current){await closeRuntime(workspace);return false;}
+   const opened=workspace;setWorkspaces(old=>[...old,opened]);setActive(opened.id);setContextPrompt(null);return true;
+  }catch(e){if(mounted.current){setError(String(e));void refresh().catch(()=>{});}return false;}
   finally{inFlight.current.delete(profile.id);if(mounted.current)setOpening([...inFlight.current]);}
  }
+ async function reconnectSsh(workspace:Workspace&{kind:'ssh';session:SshSession}) {
+  const profile=listing.profiles.find(value=>value.id===workspace.profileId);
+  if(!profile){setError('找不到 SSH 连接配置，请刷新连接列表');return;}
+  const opened=await openProfile(profile,true);
+  if(!opened)return;
+  try{await closeRuntime(workspace);removeWorkspace(workspace.id);}
+  catch(error){setError(String(error));}
+}
  async function deleteProfile(profile:Profile){
   modal.confirm({title:`删除连接「${profile.name}」？`,content:'删除保存的连接和对应凭据。已打开的工作区继续运行，可单独关闭。',okText:'删除连接',okButtonProps:{danger:true},onOk:async()=>{try{const receipt=await invoke<MutationReceipt>('profiles_remove',{id:profile.id,revision:profile.revision});saved(receipt);}catch(e){setError(String(e));await refresh();}}});
  }
@@ -117,7 +125,7 @@ export default function ConnectionManager({sidebarCollapsed=false}:{sidebarColla
  {listing.cleanupPending>0&&<Alert type="warning" title={`有 ${listing.cleanupPending} 项旧凭据待清理`} action={<Button size="small" onClick={()=>void invoke<number>('profiles_retry_cleanup').then(async count=>{if(count)setNotice('部分旧凭据仍待清理，请解锁系统凭据服务后重试。');else{void toast.success('旧凭据已清理');setNotice(previous=>previous.includes('凭据')&&!previous.includes('旧连接')?'':previous);}await refresh();}).catch(e=>setError(String(e)))}>重试清理</Button>}/>}
  <div className="workspace-tabs" role="tablist" aria-label="运行工作区">{workspaces.map(workspace=><Space.Compact key={workspace.id}><Button role="tab" aria-selected={active===workspace.id} type={active===workspace.id?'primary':'default'} onClick={()=>setActive(workspace.id)}>{workspace.name}<Tag>{workspace.kind==='db'?workspace.session.kind:workspace.kind==='kubernetes'?'K8s':workspace.kind==='minio'?'MinIO':workspace.kind==='nacos'?'Nacos':workspace.kind==='format'?'格式化':workspace.kind==='images'?'镜像':'HTTP'}</Tag></Button><Button aria-label={`关闭工作区 ${workspace.name}`} onClick={()=>void closeWorkspace(workspace)}>×</Button></Space.Compact>)}</div>
  {!workspaces.length&&<div className="workspace-empty"><Empty description="从左侧新建或打开连接"/><Typography.Paragraph type="secondary">凭据使用系统凭据服务保存；打开连接时按需读取。</Typography.Paragraph></div>}
- {!!sshWorkspaces.length&&<section hidden={activeWorkspace?.kind!=='ssh'} className="workspace ssh-workspace"><SshPanel sessions={sshWorkspaces.map(w=>w.session)} selected={activeWorkspace?.kind==='ssh'?active:''} onClose={id=>{const w=workspaces.find(w=>w.id===id);if(w)void closeWorkspace(w);}}/></section>}
+ {!!sshWorkspaces.length&&<section hidden={activeWorkspace?.kind!=='ssh'} className="workspace ssh-workspace"><SshPanel sessions={sshWorkspaces.map(w=>w.session)} selected={activeWorkspace?.kind==='ssh'?active:''} onReconnect={id=>{const w=workspaces.find(value=>value.id===id);return w?.kind==='ssh'?reconnectSsh(w):Promise.resolve();}} onClose={id=>{const w=workspaces.find(w=>w.id===id);if(w)void closeWorkspace(w);}}/></section>}
  {workspaces.map(workspace=>workspace.kind==='ssh'?null:<section key={workspace.id} hidden={active!==workspace.id} className={workspace.kind==='format'||workspace.kind==='http'?'workspace tool-workspace':'workspace scroll-panel'}>{workspace.kind==='db'?<DbPanel initialSession={workspace.session} endpoint={workspace.endpoint} onClose={()=>removeWorkspace(workspace.id)}/>:workspace.kind==='kubernetes'?<KubePanel initialSelection={workspace.selection}/>:workspace.kind==='nacos'?<NacosPanel session={workspace.session} onBeforeClose={check=>{if(check)closeChecks.current.set(workspace.id,check);else closeChecks.current.delete(workspace.id);}}/>:workspace.kind==='minio'?<MinioPanel session={workspace.session} active={active===workspace.id&&!dialog&&!contextPrompt}/>:workspace.kind==='format'?<ToolboxPanel/>:workspace.kind==='images'?<ImagePanel onBeforeClose={check=>{if(check)closeChecks.current.set(workspace.id,check);else closeChecks.current.delete(workspace.id);}}/>:<HttpPanel/>}</section>)}
  </main>
  {dialog&&(dialog.driver==='nacos'?<NacosDialog key={`${dialog.profile?.id??'new'}:nacos`} profile={dialog.profile} onClose={()=>setDialog(null)} onSaved={saved}/>:dialog.driver==='minio'?<MinioDialog key={`${dialog.profile?.id??'new'}:minio`} profile={dialog.profile} onClose={()=>setDialog(null)} onSaved={saved}/>:dialog.driver==='kubernetes'?<KubeImportDialog key={`${dialog.profile?.id??'new'}:kube`} profile={dialog.profile} onClose={()=>setDialog(null)} onSaved={saved}/>:<ConnectionDialog key={`${dialog.profile?.id??'new'}:${dialog.driver}`} profile={dialog.profile} driver={dialog.driver} onClose={()=>setDialog(null)} onSaved={saved}/>)}

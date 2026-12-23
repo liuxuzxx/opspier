@@ -1,5 +1,27 @@
 # OpsPier 开发接续记录
 
+## 2026-12-09T18:01+08:00 · SSH 重连构建并安装到 218
+
+- 从 `feature/1.2.0-image-management` 的 `935e3b3` 和已验证的工作区改动构建前端和 Rust release，在 218 覆盖安装 `ops-pier` 1.2.0 amd64。版本保持为 1.2.0。
+- 安装包留存于 `/home/liuxu/Documents/软件安装包/opspier_1.2.0_amd64_ssh-reconnect.deb`，SHA-256 为 `0134ff3c3ec129382cbbef198e7d464247979dade1ab59e625cfcd05956db9a8`。已保留此前 1.2.0 安装包并核对其二进制与升级前一致。
+- 系统 `/usr/bin/opspier` 与新包二进制一致，SHA-256 为 `f0258fdeeae6849d0f8afceeb3cbe7badf6f1da5ab8e79a5f7b2aaf42e05f994`。隔离桌面从系统安装路径启动，验证 SSH 在线重连、断线后重连和指纹变化时保留旧会话。
+- 验证时原桌面实例仍加载旧二进制；重新打开桌面应用即可加载已安装版本。
+
+## 2026-12-09T17:25+08:00 · SSH 保活与手动重连验收
+
+- 在 `feature/1.2.0-image-management` 分支的 `935e3b3` 基线上验证当前未提交的 SSH 保活和手动重连，增加前端重连顺序、失败保留旧会话和 SSH 空闲心跳回归用例。
+- 前端 156 项、Rust 默认套件 153 项、发布辅助脚本 8 项通过。前端生产构建、版本一致性、Rust 格式与 Git 差异检查通过。
+- 回环 Paramiko 夹具在空闲时收到周期性 SSH 全局请求，终端未收到额外输入，并能继续发送用户输入。真实 Tauri 桌面在隔离 X11、D-Bus 和凭据库中核对已连接重连、断线后重连、指纹变化拦截及旧会话保留。
+- 桌面验证记录位于 218 的 `/media/liuxu/data/code/github/.opspier-build-cache/1.2.0/ssh-reconnect-check/native-result.json`，测试二进制 SHA-256 为 `9c45065766a31e39f0f17a54b8ca39f54216de49a9222bc007abe3638ad5006c`。
+- SSH 改动通过当前 Linux 验收，可纳入 1.2.0 的发布范围。源码与回归用例待整理提交，正式 Linux 发布包以最终提交重新构建并核对，GitHub 发布待确认。
+
+## 2026-12-07T10:16+08:00 · 218 系统安装 1.2.0
+
+- 从 `feature/1.2.0-image-management` 提交 `935e3b3` 构建生产前端和 Rust release，并生成 amd64 Debian 安装包。
+- 218 通过 apt 安装 `ops-pier` 1.2.0。通过系统桌面入口打开真实窗口，核实可执行文件为 `/usr/bin/opspier`。
+- 桌面快捷方式已切换到系统安装入口。包保存在 `~/Documents/软件安装包/opspier_1.2.0_amd64.deb`，未发布。
+- 本轮源码改动仅为这条接续记录。
+
 ## 2026-12-02T18:34+08:00 · 补验镜像管理本机 Docker 集成
 
 - 在 `feature/1.2.0-image-management` 分支的 `e377044` 基线上增加可单独运行的本机 Docker 清单验证。

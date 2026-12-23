@@ -21,6 +21,7 @@ const MAX_OUTPUT: usize = 512 * 1024;
 const MAX_INPUT: usize = 64 * 1024;
 const MAX_SESSIONS: usize = 8;
 const PASSWORD_AUTH_TIMEOUT_MS: u32 = 30_000;
+const SSH_KEEPALIVE_INTERVAL_SECONDS: u32 = 30;
 const LIBSSH2_ERROR_TIMEOUT: i32 = -9;
 const LIBSSH2_ERROR_AUTHENTICATION_FAILED: i32 = -18;
 const LIBSSH2_ERROR_SOCKET_TIMEOUT: i32 = -30;
@@ -572,6 +573,8 @@ impl SshService {
         socket
             .set_nonblocking(true)
             .map_err(|_| "SSH终端初始化失败")?;
+        // 使用 SSH 协议级 keepalive，不向终端写入字符，避免影响用户命令。
+        session.set_keepalive(true, SSH_KEEPALIVE_INTERVAL_SECONDS);
         session.set_blocking(false);
         let (tx, rx) = mpsc::sync_channel::<Command>(32);
         let stop = Arc::new(AtomicBool::new(false));
@@ -598,11 +601,20 @@ impl SshService {
             let mut offset = 0;
             let mut resize = None;
             let mut stream_index = 0;
+            let mut next_keepalive = Instant::now();
             let mut buffer = [0u8; 16 * 1024];
             let result = (|| -> Result<(), String> {
                 loop {
                     if stop.load(Ordering::Acquire) {
                         break;
+                    }
+                    if Instant::now() >= next_keepalive {
+                        match _owned_session.keepalive_send() {
+                            Ok(_) => {}
+                            Err(error) if error.code() == ssh2::ErrorCode::Session(-37) => {}
+                            Err(_) => return Err("SSH心跳失败".into()),
+                        }
+                        next_keepalive = Instant::now() + Duration::from_secs(1);
                     }
                     if pending.is_empty() {
                         match rx.try_recv() {

@@ -65,6 +65,54 @@ test('selecting a running profile focuses its stable workspace without another c
  const open=handler('../src/ConnectionManager.tsx','openProfile',{currentWorkspaces:{current:[{id:'runtime-A',profileId:'profile-A'}]},setActive:(v:string)=>selected=v,invoke:async()=>calls++});
  await open({id:'profile-A',revision:99});assert.equal(selected,'runtime-A');assert.equal(calls,0);
 });
+for (const succeeds of [true, false]) {
+ const scenario = succeeds ? 'replaces the previous terminal after connecting' : 'preserves the previous terminal on connection failure';
+ test(`SSH manual reconnect ${scenario}`, async () => {
+  const profile = {id:'ssh-profile',name:'SSH fixture',revision:1,credentialSaved:true,settings:{driver:'ssh',host:'127.0.0.1',port:2222,username:'fixture-user'}};
+  const previous = {id:'previous-session',profileId:profile.id,kind:'ssh',session:{id:'previous-session'}};
+  const currentWorkspaces = {current:[previous]};
+  const calls:string[] = [];
+  let active = previous.id;
+  let error = '';
+  let complete!:(session:string)=>void;
+  let reject!:(reason:string)=>void;
+  const connection = new Promise<string>((resolve,rejectConnection)=>{complete=resolve;reject=rejectConnection;});
+  const closeRuntime = async (workspace:{id:string})=>{calls.push(`close ${workspace.id}`);};
+  const openProfile = handler('../src/ConnectionManager.tsx','openProfile',{
+   currentWorkspaces,inFlight:{current:new Set()},mounted:{current:true},requiresCredential:()=>true,
+   setOpening:()=>{},setError:(value:string)=>error=value,setContextPrompt:()=>{},
+   setActive:(id:string)=>active=id,setWorkspaces:(apply:(workspaces:typeof currentWorkspaces.current)=>typeof currentWorkspaces.current)=>{currentWorkspaces.current=apply(currentWorkspaces.current);},
+   refresh:async()=>{},closeRuntime,
+   invoke:async(command:string)=>{
+    calls.push(command);
+    if(command==='profiles_probe_ssh')return {trusted:true,token:'fixture-token'};
+    if(command==='profiles_connect_ssh')return connection;
+    throw new Error('unexpected command '+command);
+   }
+  });
+  const reconnectSsh = handler('../src/ConnectionManager.tsx','reconnectSsh',{
+   listing:{profiles:[profile]},openProfile,closeRuntime,setError:(value:string)=>error=value,
+   removeWorkspace:(id:string)=>{currentWorkspaces.current=currentWorkspaces.current.filter(workspace=>workspace.id!==id);}
+  });
+  const pending = reconnectSsh(previous);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,['profiles_probe_ssh','profiles_connect_ssh']);
+  assert.deepEqual(currentWorkspaces.current.map(workspace=>workspace.id),[previous.id]);
+  if(succeeds)complete('replacement-session');else reject('fixture connection failed');
+  await pending;
+  if(succeeds){
+   assert.deepEqual(calls,['profiles_probe_ssh','profiles_connect_ssh','close previous-session']);
+   assert.deepEqual(currentWorkspaces.current.map(workspace=>workspace.id),['replacement-session']);
+   assert.equal(active,'replacement-session');
+  }else{
+   assert.deepEqual(calls,['profiles_probe_ssh','profiles_connect_ssh']);
+   assert.deepEqual(currentWorkspaces.current.map(workspace=>workspace.id),[previous.id]);
+   assert.equal(active,previous.id);
+   assert.equal(error,'fixture connection failed');
+  }
+ });
+}
+
 test('late log start cannot install into or stop another runtime with the same generation',async()=>{
  const calls:Record<string,unknown>[]=[];let installed=false;
  const bindings={selectedSnapshot:{current:{scope:{sessionId:'A',generation:1,resourceId:'pods'},data:{catalogRevision:0,scopeRevision:1}}},controller:{state:{interactive:true}},identityArgs:handler('../src/KubePanel.tsx','identityArgs',{}),logRef:{current:null},selection:{sessionId:'A',generation:1},selected:{name:'pod'},container:'app',follow:true,logEpoch:{current:0},visibleLog:{current:''},setLogs:()=>{},setDropped:()=>{},setLogStatus:()=>{},setError:()=>{},setStartingLogs:()=>{},setLogId:()=>installed=true,session:{current:{sessionId:'B',generation:1}},acceptKubeResult:(a:{sessionId:string;generation:number},b:{sessionId:string;generation:number})=>a.sessionId===b.sessionId&&a.generation===b.generation,
