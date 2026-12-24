@@ -6,6 +6,7 @@ import type {KafkaCluster, KafkaDetails, KafkaMutation, KafkaPage, KafkaPreview,
 type Target = {id: string; revision: number};
 type MutationForm = {name: string; partitions: number; replication: number; configs?: string; confirmation?: string; configValue?: string};
 type Config = KafkaDetails['configs'][number];
+type Broker = KafkaCluster['brokers'][number];
 type Operation = {kind: 'create'} | {kind: 'expand' | 'delete'; topic: KafkaTopic}
   | {kind: 'configure' | 'reset'; topic: KafkaTopic; config: Config};
 
@@ -196,6 +197,7 @@ export default function KafkaPanel({profileId, revision, readOnly, initial}: {
   const [detailError, setDetailError] = useState('');
   const [notice, setNotice] = useState('');
   const [operation, setOperation] = useState<Operation | null>(null);
+  const [broker, setBroker] = useState<Broker | null>(null);
   const target = {id: profileId, revision};
 
   useEffect(() => {
@@ -247,11 +249,12 @@ export default function KafkaPanel({profileId, revision, readOnly, initial}: {
           {key: 'topics', label: 'Topic', children: cluster.topics.length},
           {key: 'controller', label: 'Controller', children: cluster.controllerId ?? '—'},
         ]}/>
-        <Table size="small" rowKey="id" dataSource={cluster.brokers} pagination={{pageSize: 20}} columns={[
+        <Table size="small" rowKey="id" dataSource={cluster.brokers} pagination={false} columns={[
           {title: 'Broker ID', dataIndex: 'id'},
           {title: '角色', render: (_, broker) => broker.id === cluster.controllerId ? 'Controller' : 'Broker'},
           {title: '主机', dataIndex: 'host'},
           {title: '端口', dataIndex: 'port'},
+          {title: '操作', render: (_, value) => <Button type="link" onClick={() => setBroker(value)}>详情</Button>},
         ]}/>
       </>},
       {key: 'topics', label: 'Topic', children: <Space orientation="vertical" style={{width: '100%'}}>
@@ -302,6 +305,14 @@ export default function KafkaPanel({profileId, revision, readOnly, initial}: {
         </>}
       </Space>},
     ]}/>
+    {broker && <Modal open title={`Broker ${broker.id} 详情`} footer={null} onCancel={() => setBroker(null)}>
+      <Descriptions size="small" column={1} items={[
+        {key: 'id', label: 'Broker ID', children: broker.id},
+        {key: 'role', label: '角色', children: broker.id === cluster.controllerId ? 'Controller' : 'Broker'},
+        {key: 'host', label: '主机', children: broker.host},
+        {key: 'port', label: '端口', children: broker.port},
+      ]}/>
+    </Modal>}
     {operation && <TopicMutationDialog operation={operation} target={target} brokerCount={cluster.brokers.length}
       close={() => setOperation(null)} saved={(topic, deleted) => {
         setOperation(null);
