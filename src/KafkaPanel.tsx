@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
-import {Alert, Button, Descriptions, Drawer, Empty, Form, Input, InputNumber, Modal, Select, Space, Table, Tabs, Tag, Typography} from 'antd';
+import {Alert, Button, Card, Descriptions, Divider, Drawer, Empty, Form, Input, InputNumber, Modal, Select, Space, Statistic, Table, Tabs, Tag, Typography} from 'antd';
 import type {KafkaBrokerDetails, KafkaCluster, KafkaDetails, KafkaMutation, KafkaPage, KafkaPreview, KafkaTopic} from './kafka-model';
 
 type Target = {id: string; revision: number};
@@ -324,28 +324,43 @@ export default function KafkaPanel({profileId, revision, readOnly, initial}: {
         </>}
       </Space>},
     ]}/>
-    {broker && <Drawer open title={`Broker ${broker.id} 详情`} width={900} onClose={() => setBroker(null)}>
-      <Descriptions size="small" column={2} items={[
-        {key: 'id', label: 'Broker ID', children: broker.id},
-        {key: 'role', label: '角色', children: brokerDetails?.controller ? 'Controller' : 'Broker'},
-        {key: 'host', label: '主机', children: broker.host},
-        {key: 'port', label: '端口', children: broker.port},
-        {key: 'cluster', label: '集群 ID', children: brokerDetails?.clusterId ?? '—'},
-        {key: 'topics', label: 'Topic 数量', children: brokerDetails?.topicCount ?? '—'},
-        {key: 'partitions', label: '分区总数', children: brokerDetails?.partitionCount ?? '—'},
-        {key: 'leaders', label: 'Leader 分区', children: brokerDetails?.leaderCount ?? '—'},
-        {key: 'replicas', label: '副本分区', children: brokerDetails?.replicaCount ?? '—'},
-        {key: 'isr', label: 'ISR 分区', children: brokerDetails?.isrCount ?? '—'},
-      ]}/>
-      {brokerDetailBusy && <Typography.Text type="secondary">正在读取 Broker 配置…</Typography.Text>}
-      {brokerDetailError && <Alert title={brokerDetailError} type="error" showIcon/>}
-      {brokerDetails?.configError && <Alert title={brokerDetails.configError} type="warning" showIcon/>}
-      {brokerDetails && <Table size="small" rowKey="name" dataSource={brokerDetails.configs} pagination={false} scroll={{y: 420}} columns={[
-        {title: '配置项', dataIndex: 'name'},
-        {title: '值', render: (_, config) => config.sensitive ? '敏感值已隐藏' : config.value ?? '—'},
-        {title: '来源', dataIndex: 'source'},
-        {title: '只读', render: (_, config) => config.readOnly ? '是' : '否'},
-      ]}/>} 
+    {broker && <Drawer
+      open
+      title={<Space><span>Broker {broker.id}</span><Tag color={brokerDetails?.controller ? 'blue' : undefined}>{brokerDetails?.controller ? 'Controller' : 'Broker'}</Tag></Space>}
+      width={820}
+      onClose={() => setBroker(null)}
+    >
+      <Space orientation="vertical" size="middle" style={{width: '100%'}}>
+        <Card size="small" title="基础信息">
+          <Descriptions size="small" column={2} items={[
+            {key: 'id', label: 'Broker ID', children: broker.id},
+            {key: 'host', label: '主机', children: broker.host},
+            {key: 'port', label: '端口', children: broker.port},
+            {key: 'cluster', label: '集群 ID', children: brokerDetails?.clusterId ?? '—'},
+          ]}/>
+        </Card>
+        {brokerDetails && <Card size="small" title="运行统计">
+          <Space wrap size={[12, 12]}>
+            <Card size="small"><Statistic title="Topic" value={brokerDetails.topicCount}/></Card>
+            <Card size="small"><Statistic title="分区总数" value={brokerDetails.partitionCount}/></Card>
+            <Card size="small"><Statistic title="Leader 分区" value={brokerDetails.leaderCount}/></Card>
+            <Card size="small"><Statistic title="副本分区" value={brokerDetails.replicaCount}/></Card>
+            <Card size="small"><Statistic title="ISR 分区" value={brokerDetails.isrCount}/></Card>
+          </Space>
+        </Card>}
+        {brokerDetailBusy && <Typography.Text type="secondary">正在读取 Broker 配置…</Typography.Text>}
+        {brokerDetailError && <Alert title={brokerDetailError} type="error" showIcon/>}
+        {brokerDetails?.configError && <Alert title={brokerDetails.configError} type="warning" showIcon/>}
+        {brokerDetails && <>
+          <Divider plain>Broker 配置</Divider>
+          <Table bordered size="small" rowKey="name" dataSource={brokerDetails.configs} pagination={false} scroll={{y: 420}} columns={[
+            {title: '配置项', dataIndex: 'name', width: 230},
+            {title: '值', render: (_, config) => config.sensitive ? '敏感值已隐藏' : config.value ?? '—'},
+            {title: '来源', dataIndex: 'source', width: 150},
+            {title: '只读', width: 70, render: (_, config) => config.readOnly ? '是' : '否'},
+          ]}/>
+        </>}
+      </Space>
     </Drawer>}
     {operation && <TopicMutationDialog operation={operation} target={target} brokerCount={cluster.brokers.length}
       close={() => setOperation(null)} saved={(topic, deleted) => {
