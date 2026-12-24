@@ -1,5 +1,20 @@
 # OpsPier 开发接续记录
 
+## 2026-12-24T10:35+08:00 · OpsPier 1.3.0 已安装到 218
+
+- 从 `feature/1.3.0-kafka` 的已验证工作区构建。使用 Linux 发布配置，仅生成 amd64 Debian 包。218 的 SDK 带有旧 OpenSSL 头文件，设置 `LIBZ_SYS_STATIC=1` 后避免头文件冲突，重新构建成功。
+- 安装包位于 218 的 `/media/liuxu/data/code/github/.opspier-build-cache/1.3.0/target/release/bundle/deb/OpsPier_1.3.0_amd64.deb`，SHA-256 为 `5881509fdaa4a03b737d3a727c2352692dfbf3dc916b9ddc9c5a9e4b4ce3e859`。已覆盖安装 `ops-pier 1.3.0 amd64`，`dpkg -V` 通过，安装后与包内二进制一致。
+- 从系统路径启动隔离桌面实例，确认显示 1.3.0，实测保存 Kafka 连接、显示 Broker 与 Topic 分区、默认只读和预览回环 Kafka 4.4.0 消息。正常桌面的旧进程保留，重新打开 OpsPier 即加载 1.3.0。
+- 代码仍保留在当前分支的工作区。安装包用于 218 本机验证，GitHub 发布待安排。
+
+## 2026-12-24T10:19+08:00 · OpsPier 1.3.0 Kafka 集群与 Topic 管理
+
+- 在 218 的原仓库从已发布的 `v1.2.0`（`3d9089c`）切到 `feature/1.3.0-kafka`，已同步 npm、Cargo、Tauri 和锁文件的 1.3.0 版本。
+- 连接可保存多套 Kafka 集群并选择 PLAINTEXT、SSL 或 SASL。默认只读，SASL 密码由系统凭据库保存。集群页展示 Broker 和 Controller。Topic 页包含分区、副本、ISR、配置及按分区和 Offset 的消息预览。
+- 可写连接支持创建、扩分区和删除 Topic。配置通过 Kafka IncrementalAlterConfigs 按键更新或移除覆盖值。写入后限时读回，读回未确认时提示刷新。删除时须输入完整 Topic 名。
+- `npm test` 158 项通过，`npm run build` 通过。Rust 全量 154 项通过，1 项独立集成测试单独运行通过。真实 Kafka 4.4.0 用临时回环 Broker 验证，只读拦截、文本与二进制消息、分页、配置增量修改及恢复、扩分区和删除均通过。SASL/TLS 实际环境联调留待验收。
+- 改动保留在当前开发分支的工作区。218 的已安装版为 1.2.0。1.3.0 待打包、安装和发布。
+
 ## 2026-12-09T18:01+08:00 · SSH 重连构建并安装到 218
 
 - 从 `feature/1.2.0-image-management` 的 `935e3b3` 和已验证的工作区改动构建前端和 Rust release，在 218 覆盖安装 `ops-pier` 1.2.0 amd64。版本保持为 1.2.0。

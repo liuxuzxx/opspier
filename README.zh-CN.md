@@ -2,7 +2,7 @@
 
 [English](README.md) · [下载](https://github.com/liuxuzxx/opspier/releases)
 
-OpsPier 1.2.0 是一个桌面运维工作台，集中管理远程终端、数据库、Kubernetes 集群、Nacos 配置与注册信息和 MinIO 对象存储。
+OpsPier 1.3.0 是一个桌面运维工作台，集中管理远程终端、数据库、Kubernetes 集群、Nacos 配置与注册信息、MinIO 和 Kafka。
 
 容器镜像工作区支持 Docker、Podman 和 containerd（`nerdctl`）。可搜索本地镜像、拉取镜像，或替换目标仓库后打标签并推送。运行时控制仓库网络时，独立的代理和直连使用 `skopeo`。应用 Docker 守护进程代理会提示确认重启 Linux Docker 系统服务。
 
@@ -16,6 +16,7 @@ OpsPier 1.2.0 是一个桌面运维工作台，集中管理远程终端、数据
 - 数据库：SQLx、SQLParser。
 - Kubernetes：kube-rs、k8s-openapi。
 - 对象存储：MinIO Rust SDK。
+- Kafka：rust-rdkafka，原生编译需要 CMake。
 - 凭据保存：操作系统安全凭据库，目前支持 Linux Secret Service。
 
 ## 已有功能
@@ -28,6 +29,7 @@ OpsPier 1.2.0 是一个桌面运维工作台，集中管理远程终端、数据
 - 终端只导出当前 Context 及其引用的认证材料到私有 kubeconfig，不读取或修改用户默认集群。命名空间为空时采用 kubectl 的 default；`-A` 和其他显式参数由用户输入。命令按凭据 RBAC 执行；数据库和图形资源浏览仍只读。终端输入输出不写入诊断历史，私有文件在退出后清理。
 - Nacos 2.x 匿名或账号密码连接、命名空间/Group 查询、配置新建发布删除、历史对照与回滚；服务属性及实例启停、权重、元数据维护。写入需确认，防陈旧预检并读回核验；不确定结果不自动重发。实例元数据按服务端覆盖合并语义支持新增、修改，保留现有键；已有配置发布使用服务端 CAS；新建、删除及服务/实例 API 仅能写前预检，预检后的并发变更仍需人工协调。
 - MinIO 桶与对象浏览、分页、文件选择及拖入上传、下载和单对象删除；同名覆盖与删除前确认。
+- Kafka 支持维护多个集群连接，查看 Broker、Controller、Topic 分区、副本、ISR、配置和指定 Offset 的消息。连接默认只读。可写连接支持新建、扩分区、删除 Topic，以及编辑单项配置或移除覆盖值。
 - 使用系统凭据库保存密码和认证材料，重开连接时无需重复输入。
 
 ## 界面示例

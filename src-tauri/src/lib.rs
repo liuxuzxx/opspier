@@ -5,6 +5,7 @@ pub mod credentials;
 pub mod db;
 pub mod http_debug;
 pub mod image_management;
+pub mod kafka;
 pub mod kube_import;
 #[cfg(test)]
 mod kube_import_tests;
@@ -106,6 +107,10 @@ pub fn run() {
             minio_service::transfer::minio_cancel_transfer,
             minio_service::minio_delete,
             minio_service::minio_close,
+            kafka::kafka_cluster,
+            kafka::kafka_topic,
+            kafka::kafka_messages,
+            kafka::kafka_mutate_topic,
             connections::profiles_save,
             connections::profiles_remove,
             connections::profiles_retry_cleanup,

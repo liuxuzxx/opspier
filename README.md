@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Download](https://github.com/liuxuzxx/opspier/releases)
 
-OpsPier is a desktop operations workbench for SSH, Kubernetes, Nacos, MySQL, Apache Doris, and MinIO. Keep connections organized and switch between terminals, resources, and developer tools in one window.
+OpsPier is a desktop operations workbench for SSH, Kubernetes, Nacos, MySQL, Apache Doris, MinIO, and Kafka. Keep connections organized and switch between terminals, resources, and developer tools in one window.
 
 ![OpsPier HTTP request debugger showing a sample JSON health response](refs/README/img-2.png)
 
@@ -24,6 +24,7 @@ To verify a downloaded package, run `sha256sum --ignore-missing -c SHA256SUMS-li
 - **Kubernetes and Nacos** — Browse cluster resources, YAML, and pod logs. Open an interactive terminal with your local `kubectl`. Manage Nacos configurations, services, and instances, with confirmations and read-back checks for changes.
 - **MySQL and Apache Doris** — Browse schemas and indexes, run read-only SQL, cancel queries, and export results to CSV.
 - **MinIO** — Browse buckets and folders, preview objects, and upload, download, or delete files.
+- **Kafka** — Open saved clusters, inspect brokers and topic partitions, and browse messages by offset. Writable connections can create and delete topics, increase partition counts, and update individual topic settings.
 - **Container images** — Browse and search local Docker, Podman, or containerd images. Pull an image, or replace its registry and push it in one action while preserving its path and tag.
 - **HTTP and developer tools** — Debug HTTP requests with tabs, collections, and environments. Import cURL or local OpenAPI descriptions. Format and convert common data formats, inspect JSON trees, test regular expressions, and preview Markdown.
 
@@ -52,4 +53,4 @@ npm run build
 cargo test --manifest-path src-tauri/Cargo.toml --locked
 ```
 
-The native build needs the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/). See the [Linux release guide](scripts/release/README.md) for packaging and SSH test dependencies.
+The native build needs CMake and the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/). See the [Linux release guide](scripts/release/README.md) for packaging and SSH test dependencies.

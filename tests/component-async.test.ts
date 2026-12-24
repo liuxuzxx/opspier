@@ -315,3 +315,42 @@ test('declining overwrite never starts an overwriting upload',async()=>{
  const upload=handler('../src/MinioPanel.tsx','uploadOne',{session:{id:'runtime'},uploadFileName:()=> 'report.txt',askOverwrite:async()=>false,invoke:async(_command:string,args:any)=>{requests.push(args);throw 'OBJECT_EXISTS';}});
  assert.equal(await upload('/fixture/report.txt','photos','folder/'),null);assert.equal(requests.length,1);assert.equal(requests[0].overwrite,false);assert.equal(requests[0].prefix,'folder/');
 });
+
+test('Kafka opens the saved profile revision and exposes its read-only setting', async () => {
+ const profile = {id:'kafka-profile', name:'Kafka fixture', revision:3, settings:{driver:'kafka',readOnly:true}};
+ const cluster = {clusterId:'cluster-id',controllerId:1,brokers:[],topics:[]};
+ let workspaces:unknown[] = [];
+ const open = handler('../src/ConnectionManager.tsx','openProfile',{
+  currentWorkspaces:{current:[]},inFlight:{current:new Set()},mounted:{current:true},requiresCredential:()=>false,
+  setOpening:()=>{},setError:()=>{},setContextPrompt:()=>{},setActive:()=>{},
+  setWorkspaces:(change:(value:unknown[])=>unknown[])=>{workspaces=change(workspaces);},
+  invoke:async(command:string,args:unknown)=>{
+   assert.equal(command,'kafka_cluster');
+   assert.deepEqual(args,{id:'kafka-profile',revision:3});
+   return cluster;
+  },
+ });
+ assert.equal(await open(profile),true);
+ assert.equal(workspaces.length,1);
+ const {id,...workspace} = workspaces[0] as Record<string,unknown>;
+ assert.equal(typeof id,'string');
+ assert.deepEqual(workspace,{profileId:'kafka-profile',revision:3,name:'Kafka fixture',kind:'kafka',readOnly:true,initial:cluster});
+});
+
+test('Kafka config editor sends one change for the selected Topic and saved profile revision', async () => {
+ let result:unknown;
+ const apply = handler('../src/KafkaPanel.tsx','apply',{
+  running:{current:false},setError:(value:string)=>assert.equal(value,''),setBusy:()=>{},
+  form:{validateFields:async()=>({configValue:'120000'})},
+  target:{id:'profile', revision:7}, operation:{kind:'configure',config:{name:'retention.ms'}},
+  existing:{name:'demo-topic'},saved:(...value:unknown[])=>{result=value;},
+  invoke:async(command:string,args:unknown)=>{
+   assert.equal(command,'kafka_mutate_topic');
+   assert.deepEqual(args,{
+    id:'profile',revision:7,topic:'demo-topic',mutation:{action:'configure',key:'retention.ms',value:'120000'},
+   });
+  },
+ });
+ await apply();
+ assert.deepEqual(result,['demo-topic',false]);
+});

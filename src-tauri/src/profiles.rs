@@ -65,6 +65,7 @@ pub enum ProfileSettings {
     Kubernetes(KubeSettings),
     Minio(crate::minio_service::MinioSettings),
     Nacos(crate::nacos::NacosSettings),
+    Kafka(crate::kafka::KafkaSettings),
     Httpworkspace(HttpWorkspaceSettings),
 }
 impl ProfileSettings {
@@ -76,6 +77,7 @@ impl ProfileSettings {
             Self::Kubernetes(_) => "kubernetes",
             Self::Minio(_) => "minio",
             Self::Nacos(_) => "nacos",
+            Self::Kafka(_) => "kafka",
             Self::Httpworkspace(_) => "httpworkspace",
         }
     }
@@ -99,6 +101,7 @@ impl ProfileSettings {
             Self::Httpworkspace(s) => format!("httpworkspace:{}", s.workspace_id),
             Self::Nacos(s) => serde_json::to_string(&("nacos", &s.endpoint, &s.authentication))
                 .unwrap_or_default(),
+            Self::Kafka(s) => s.credential_target(),
             Self::Minio(s) => {
                 serde_json::to_string(&("minio", &s.endpoint, &s.region)).unwrap_or_default()
             }
@@ -131,6 +134,7 @@ impl ProfileSettings {
             }
             Self::Minio(s) => s.validate().is_ok(),
             Self::Nacos(s) => s.validate().is_ok(),
+            Self::Kafka(s) => s.valid(),
             Self::Httpworkspace(s) => Uuid::parse_str(&s.workspace_id).is_ok(),
             Self::Kubernetes(s) => {
                 !s.contexts.is_empty()
@@ -489,6 +493,11 @@ impl ProfileStore {
                         return Err("未启用认证的 Nacos 不保存账号密码".into());
                     }
                     crate::nacos::NacosMaterial::decode(&material)?;
+                }
+                if let ProfileSettings::Kafka(s) = &draft.settings {
+                    if !s.uses_sasl() || material.is_empty() || material.contains(&0) {
+                        return Err("仅 SASL 连接可以保存有效的 Kafka 密码".into());
+                    }
                 }
                 if matches!(&draft.settings, ProfileSettings::Minio(_)) {
                     crate::minio_service::MinioMaterial::decode(&material)?;

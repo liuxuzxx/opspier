@@ -1,0 +1,313 @@
+import {useEffect, useRef, useState} from 'react';
+import {invoke} from '@tauri-apps/api/core';
+import {Alert, Button, Descriptions, Empty, Form, Input, InputNumber, Modal, Select, Space, Table, Tabs, Tag, Typography} from 'antd';
+import type {KafkaCluster, KafkaDetails, KafkaMutation, KafkaPage, KafkaPreview, KafkaTopic} from './kafka-model';
+
+type Target = {id: string; revision: number};
+type MutationForm = {name: string; partitions: number; replication: number; configs?: string; confirmation?: string; configValue?: string};
+type Config = KafkaDetails['configs'][number];
+type Operation = {kind: 'create'} | {kind: 'expand' | 'delete'; topic: KafkaTopic}
+  | {kind: 'configure' | 'reset'; topic: KafkaTopic; config: Config};
+
+function dataPreview(value: KafkaPreview | null) {
+  if (!value) return <Typography.Text type="secondary">null</Typography.Text>;
+  return <>
+    <Typography.Text type="secondary">
+      {value.totalBytes} B{value.encoding === 'base64' ? ' · Base64' : ''}{value.truncated ? ' · 部分预览' : ''}
+    </Typography.Text>
+    <pre style={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0}}>{value.text}</pre>
+  </>;
+}
+
+function MessageBrowser({target, topic, partitions}: {target: Target; topic: string; partitions: KafkaDetails['partitions']}) {
+  const [partition, setPartition] = useState(partitions[0]?.id);
+  const [offset, setOffset] = useState('');
+  const [limit, setLimit] = useState(20);
+  const [page, setPage] = useState<KafkaPage | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const running = useRef(false);
+
+  async function read(start: string) {
+    if (running.current || partition === undefined) return;
+    if (start && !/^\d+$/.test(start)) {
+      setError('Offset 必须为非负整数');
+      return;
+    }
+    running.current = true;
+    setBusy(true);
+    setError('');
+    setPage(null);
+    try {
+      setPage(await invoke<KafkaPage>('kafka_messages', {
+        ...target, request: {topic, partition, offset: start || null, limit},
+      }));
+    } catch (error) {
+      setError(String(error));
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }
+
+  return <Space orientation="vertical" style={{width: '100%'}}>
+    <Space wrap>
+      <Select aria-label="消息分区" style={{width: 105}} placeholder="分区" value={partition} disabled={busy}
+        options={partitions.map(p => ({value: p.id, label: `分区 ${p.id}`}))}
+        onChange={id => {setPartition(id); setPage(null); setError('');}}/>
+      <Input aria-label="起始 Offset" placeholder="起始 Offset（可选）" value={offset} disabled={busy}
+        onChange={event => setOffset(event.target.value.trim())} onPressEnter={() => void read(offset)}/>
+      <InputNumber aria-label="读取条数" min={1} max={100} precision={0} value={limit} disabled={busy}
+        onChange={value => setLimit(value ?? 20)}/>
+      <Button type="primary" loading={busy} disabled={partition === undefined} onClick={() => void read(offset)}>读取消息</Button>
+      {page?.nextOffset && <Button disabled={busy} onClick={() => {
+        const next = page.nextOffset!;
+        setOffset(next);
+        void read(next);
+      }}>下一页</Button>}
+    </Space>
+    {error && <Alert type="error" title={error}/>}
+    {page && <>
+      <Typography.Text type="secondary">可读 Offset 范围 [{page.low}, {page.high})，本次从 {page.start} 开始。</Typography.Text>
+      {page.timedOut && <Alert type="warning" title="读取窗口已结束，已显示收到的消息。可从下一 Offset 继续。"/>}
+      <Table size="small" rowKey="offset" dataSource={page.records} pagination={{pageSize: 10}}
+        expandable={{expandedRowRender: record => <Descriptions size="small" column={1} items={[
+          {key: 'key', label: 'Key', children: dataPreview(record.key)},
+          {key: 'value', label: 'Value', children: dataPreview(record.value)},
+          ...record.headers.map(([name, value], index) => ({key: `header-${index}`, label: `Header ${name}`, children: dataPreview(value)})),
+          ...(record.omittedHeaders ? [{key: 'omitted', label: 'Headers', children: `另有 ${record.omittedHeaders} 项`}] : []),
+        ]}/>}}
+        columns={[
+          {title: 'Offset', dataIndex: 'offset', width: 130},
+          {title: '时间', dataIndex: 'timestampMs', width: 190, render: (value: number | null) => value === null ? '—' : new Date(value).toLocaleString()},
+          {title: 'Key', dataIndex: ['key', 'text'], ellipsis: true},
+          {title: 'Value', dataIndex: ['value', 'text'], ellipsis: true},
+        ]}/>
+    </>}
+  </Space>;
+}
+
+function TopicMutationDialog({operation, target, brokerCount, close, saved}: {
+  operation: Operation;
+  target: Target;
+  brokerCount: number;
+  close: () => void;
+  saved: (topic: string, deleted: boolean) => void;
+}) {
+  const [form] = Form.useForm<MutationForm>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const running = useRef(false);
+  const existing = operation.kind === 'create' ? null : operation.topic;
+  const title = operation.kind === 'create' ? '新建 Topic'
+    : operation.kind === 'expand' ? '增加分区'
+    : operation.kind === 'configure' ? '保存配置'
+    : operation.kind === 'reset' ? '移除覆盖值' : '删除 Topic';
+
+  async function apply() {
+    if (running.current) return;
+    running.current = true;
+    setError('');
+    setBusy(true);
+    try {
+      const value = await form.validateFields();
+      const topic = existing?.name ?? value.name.trim();
+      let mutation: KafkaMutation;
+      if (operation.kind === 'create') {
+        const supplied: unknown = value.configs?.trim() ? JSON.parse(value.configs) : {};
+        if (!supplied || typeof supplied !== 'object' || Array.isArray(supplied)
+          || Object.values(supplied).some(item => typeof item !== 'string')) {
+          throw '配置须为 JSON 对象，每个值须为字符串。';
+        }
+        mutation = {action: 'create', partitions: value.partitions, replication: value.replication, configs: supplied as Record<string, string>};
+      } else if (operation.kind === 'expand') {
+        mutation = {action: 'expand', partitions: value.partitions};
+      } else if ('config' in operation) {
+        mutation = {
+          action: 'configure', key: operation.config.name,
+          value: operation.kind === 'reset' ? null : value.configValue ?? '',
+        };
+      } else {
+        mutation = {action: 'delete', confirmation: value.confirmation ?? ''};
+      }
+      await invoke('kafka_mutate_topic', {...target, topic, mutation});
+      saved(topic, operation.kind === 'delete');
+    } catch (error) {
+      if (!(error && typeof error === 'object' && 'errorFields' in error)) setError(String(error));
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }
+
+  return <Modal open title={title} onCancel={close} onOk={() => void apply()} okText={title} cancelText="取消"
+    confirmLoading={busy} closable={!busy} keyboard={!busy} maskClosable={!busy}
+    okButtonProps={{danger: operation.kind === 'delete'}} cancelButtonProps={{disabled: busy}}>
+    <Space orientation="vertical" style={{width: '100%'}}>
+      {error && <Alert type="error" title={error}/>}
+      {existing && <Typography.Text code>{existing.name}</Typography.Text>}
+      {operation.kind === 'expand' && <Alert type="warning" title="增加分区会影响按 Key 选择的分区。填写变更后的总分区数。"/>}
+      {'config' in operation && <Typography.Text>{operation.config.name}</Typography.Text>}
+      {operation.kind === 'reset' && <Alert type="warning" title="该参数将重新使用集群默认值。"/>}
+      {operation.kind === 'delete' && <Alert type="warning" title="删除会清除 Topic 数据。请输入完整的 Topic 名称确认。"/>}
+    </Space>
+    <Form form={form} layout="vertical" disabled={busy} initialValues={{
+      partitions: existing ? existing.partitions + 1 : 1, replication: Math.min(3, Math.max(1, brokerCount)),
+      configValue: 'config' in operation ? operation.config.value ?? '' : '',
+    }}>
+      {operation.kind === 'create' && <Form.Item name="name" label="Topic 名称"
+        rules={[{required: true, pattern: /^[a-zA-Z0-9._-]{1,249}$/, message: '输入 1–249 个字母、数字、点、下划线或连字符'}]}><Input autoFocus/></Form.Item>}
+      {(operation.kind === 'create' || operation.kind === 'expand') && <Form.Item name="partitions" label="总分区数"
+        rules={[{required: true, type: 'integer', min: existing ? existing.partitions + 1 : 1, max: 10000}]}>
+        <InputNumber min={existing ? existing.partitions + 1 : 1} max={10000} precision={0}/>
+      </Form.Item>}
+      {operation.kind === 'create' && <>
+        <Form.Item name="replication" label="副本因子"
+          rules={[{required: true, type: 'integer', min: 1, max: 100}]}><InputNumber min={1} max={100} precision={0}/></Form.Item>
+        <Form.Item name="configs" label="Topic 配置（可选）">
+          <Input.TextArea rows={3} placeholder={'{"retention.ms":"604800000"}'}/>
+        </Form.Item>
+      </>}
+      {operation.kind === 'configure' && <Form.Item name="configValue" label="参数值" rules={[{max: 8192}]}>
+        <Input autoFocus autoComplete="off"/>
+      </Form.Item>}
+      {operation.kind === 'delete' && <Form.Item name="confirmation" label="确认 Topic 名称"
+        rules={[{required: true}, {validator: (_, value) => value === existing?.name
+          ? Promise.resolve() : Promise.reject(new Error('输入的 Topic 名称不一致'))}]}>
+        <Input autoFocus autoComplete="off"/>
+      </Form.Item>}
+    </Form>
+  </Modal>;
+}
+
+export default function KafkaPanel({profileId, revision, readOnly, initial}: {
+  profileId: string; revision: number; readOnly: boolean; initial: KafkaCluster;
+}) {
+  const [cluster, setCluster] = useState(initial);
+  const [name, setName] = useState<string | null>(null);
+  const [filter, setFilter] = useState('');
+  const [showInternal, setShowInternal] = useState(false);
+  const [details, setDetails] = useState<KafkaDetails | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [detailBusy, setDetailBusy] = useState(false);
+  const [reload, setReload] = useState(0);
+  const [section, setSection] = useState('cluster');
+  const [error, setError] = useState('');
+  const [detailError, setDetailError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [operation, setOperation] = useState<Operation | null>(null);
+  const target = {id: profileId, revision};
+
+  useEffect(() => {
+    let active = true;
+    setDetails(null);
+    setDetailError('');
+    if (!name) return;
+    setDetailBusy(true);
+    void invoke<KafkaDetails>('kafka_topic', {id: profileId, revision, topic: name}).then(value => {
+      if (active) setDetails(value);
+    }).catch(error => {
+      if (active) setDetailError(String(error));
+    }).finally(() => {
+      if (active) setDetailBusy(false);
+    });
+    return () => {active = false;};
+  }, [name, profileId, revision, reload]);
+
+  async function refresh() {
+    setRefreshing(true);
+    setError('');
+    try {
+      setCluster(await invoke<KafkaCluster>('kafka_cluster', target));
+      setReload(value => value + 1);
+    } catch (error) {
+      setError(String(error));
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  const selected = cluster.topics.find(topic => topic.name === name);
+  const editable = selected && !readOnly && !selected.name.startsWith('__');
+  const items = cluster.topics.filter(topic => (showInternal || !topic.name.startsWith('__'))
+    && topic.name.toLowerCase().includes(filter.toLowerCase()));
+  return <Space orientation="vertical" style={{width: '100%'}}>
+    <Space wrap>
+      <Typography.Title level={4} style={{margin: 0}}>Kafka</Typography.Title>
+      <Tag color={readOnly ? undefined : 'orange'}>{readOnly ? '只读' : '可写'}</Tag>
+      <Button loading={refreshing} onClick={() => void refresh()}>刷新集群</Button>
+    </Space>
+    {error && <Alert title={error} type="error" showIcon/>}
+    {notice && <Alert title={notice} type="success" closable onClose={() => setNotice('')}/>}
+    <Tabs activeKey={section} onChange={setSection} items={[
+      {key: 'cluster', label: '集群', children: <>
+        <Descriptions size="small" column={2} items={[
+          {key: 'id', label: '集群 ID', children: cluster.clusterId ?? '—'},
+          {key: 'brokers', label: 'Broker', children: cluster.brokers.length},
+          {key: 'topics', label: 'Topic', children: cluster.topics.length},
+          {key: 'controller', label: 'Controller', children: cluster.controllerId ?? '—'},
+        ]}/>
+        <Table size="small" rowKey="id" dataSource={cluster.brokers} pagination={{pageSize: 20}} columns={[
+          {title: 'Broker ID', dataIndex: 'id'},
+          {title: '角色', render: (_, broker) => broker.id === cluster.controllerId ? 'Controller' : 'Broker'},
+          {title: '主机', dataIndex: 'host'},
+          {title: '端口', dataIndex: 'port'},
+        ]}/>
+      </>},
+      {key: 'topics', label: 'Topic', children: <Space orientation="vertical" style={{width: '100%'}}>
+        <Space wrap>
+          <Input.Search aria-label="筛选 Topic" placeholder="筛选 Topic" allowClear value={filter} onChange={event => setFilter(event.target.value)}/>
+          <Button onClick={() => setShowInternal(value => !value)}>{showInternal ? '隐藏内部 Topic' : '显示内部 Topic'}</Button>
+          {!readOnly && <Button type="primary" onClick={() => setOperation({kind: 'create'})}>新建 Topic</Button>}
+        </Space>
+        {!name ? <Table size="small" rowKey="name" dataSource={items} pagination={{pageSize: 20, showSizeChanger: true}} columns={[
+          {title: '名称', dataIndex: 'name', render: (value: string) => <Button type="link" onClick={() => setName(value)}>{value}</Button>},
+          {title: '分区', dataIndex: 'partitions', sorter: (a, b) => a.partitions - b.partitions},
+          {title: '副本因子', dataIndex: 'replicationFactor', render: (value: number | null) => value ?? '—'},
+          {title: '副本未同步分区', dataIndex: 'underReplicated'},
+          {title: '不可用分区', dataIndex: 'unavailable'},
+        ]}/> : <>
+          <Space wrap>
+            <Button onClick={() => setName(null)}>返回 Topic 列表</Button>
+            <Typography.Text strong>{name}</Typography.Text>
+            <Button loading={detailBusy} onClick={() => setReload(value => value + 1)}>刷新详情</Button>
+            {editable && <>
+              <Button onClick={() => setOperation({kind: 'expand', topic: selected})}>增加分区</Button>
+              <Button danger onClick={() => setOperation({kind: 'delete', topic: selected})}>删除</Button>
+            </>}
+          </Space>
+          {detailError && <Alert title={detailError} type="error" showIcon/>}
+          {details ? <Tabs key={name} items={[
+            {key: 'partitions', label: '分区', children: <Table size="small" rowKey="id" dataSource={details.partitions} pagination={{pageSize: 20}} columns={[
+              {title: '分区', dataIndex: 'id'},
+              {title: 'Leader', dataIndex: 'leader'},
+              {title: '副本', dataIndex: 'replicas', render: (value: number[]) => value.join(', ')},
+              {title: 'ISR', dataIndex: 'isr', render: (value: number[]) => value.join(', ')},
+              {title: '错误', dataIndex: 'error', render: (value: string | null) => value ?? '—'},
+            ]}/>},
+            {key: 'configs', label: '配置', children: details.configError
+              ? <Alert type="warning" title={details.configError}/>
+              : <Table size="small" rowKey="name" dataSource={details.configs} pagination={{pageSize: 20}} columns={[
+                {title: '参数', dataIndex: 'name'},
+                {title: '值', render: (_, value) => value.sensitive ? '敏感值已隐藏' : value.value ?? '—'},
+                {title: '来源', dataIndex: 'source'},
+                {title: '操作', render: (_, config: Config) => editable && !config.readOnly && !config.sensitive
+                  ? <Space>
+                    <Button size="small" onClick={() => setOperation({kind: 'configure', topic: selected, config})}>编辑</Button>
+                    {config.source === 'DynamicTopic' && <Button size="small" onClick={() => setOperation({kind: 'reset', topic: selected, config})}>移除覆盖</Button>}
+                  </Space> : '—'},
+              ]}/>},
+            {key: 'messages', label: '消息', children: <MessageBrowser target={target} topic={name} partitions={details.partitions}/>},
+          ]}/> : !detailBusy && !detailError && <Empty description="暂无 Topic 详情"/>}
+        </>}
+      </Space>},
+    ]}/>
+    {operation && <TopicMutationDialog operation={operation} target={target} brokerCount={cluster.brokers.length}
+      close={() => setOperation(null)} saved={(topic, deleted) => {
+        setOperation(null);
+        setNotice(`${topic} 的变更已读回确认`);
+        setName(deleted ? null : topic);
+        void refresh();
+      }}/>}
+  </Space>;
+}
