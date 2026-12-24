@@ -252,6 +252,155 @@ pub async fn kafka_cluster(
         .map_err(|_| "Kafka 集群读取任务已停止")?
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrokerDetails {
+    id: i32,
+    host: String,
+    port: i32,
+    cluster_id: Option<String>,
+    controller: bool,
+    topic_count: usize,
+    partition_count: usize,
+    leader_count: usize,
+    replica_count: usize,
+    isr_count: usize,
+    configs: Vec<Configuration>,
+    config_error: Option<String>,
+}
+
+struct BrokerSnapshot {
+    id: i32,
+    host: String,
+    port: i32,
+    cluster_id: Option<String>,
+    controller: bool,
+    topic_count: usize,
+    partition_count: usize,
+    leader_count: usize,
+    replica_count: usize,
+    isr_count: usize,
+}
+
+fn broker_snapshot(
+    config: ClientConfig,
+    broker_id: i32,
+) -> Result<(Admin, BrokerSnapshot), String> {
+    let admin: Admin = config.create().map_err(client_error)?;
+    let metadata = admin
+        .inner()
+        .fetch_metadata(None, TIMEOUT)
+        .map_err(client_error)?;
+    let broker = metadata
+        .brokers()
+        .iter()
+        .find(|broker| broker.id() == broker_id)
+        .ok_or_else(|| format!("未找到 Broker {broker_id}"))?;
+    let controller =
+        unsafe { rdkafka::bindings::rd_kafka_controllerid(admin.inner().native_ptr(), 0) };
+    let mut topic_count = 0;
+    let mut partition_count = 0;
+    let mut leader_count = 0;
+    let mut replica_count = 0;
+    let mut isr_count = 0;
+    for topic in metadata
+        .topics()
+        .iter()
+        .filter(|topic| topic.error().is_none())
+    {
+        topic_count += 1;
+        for partition in topic.partitions() {
+            partition_count += 1;
+            leader_count += usize::from(partition.leader() == broker_id);
+            replica_count += usize::from(partition.replicas().contains(&broker_id));
+            isr_count += usize::from(partition.isr().contains(&broker_id));
+        }
+    }
+    let cluster_id = admin.inner().fetch_cluster_id(Duration::ZERO);
+    Ok((
+        admin,
+        BrokerSnapshot {
+            id: broker.id(),
+            host: broker.host().into(),
+            port: broker.port(),
+            cluster_id,
+            controller: controller == broker_id,
+            topic_count,
+            partition_count,
+            leader_count,
+            replica_count,
+            isr_count,
+        },
+    ))
+}
+
+async fn describe_broker_config(
+    admin: &Admin,
+    broker_id: i32,
+) -> Result<Vec<Configuration>, String> {
+    let resource = ResourceSpecifier::Broker(broker_id);
+    let result = admin
+        .describe_configs(
+            [&resource],
+            &AdminOptions::new().request_timeout(Some(TIMEOUT)),
+        )
+        .await
+        .map_err(client_error)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "没有 Broker 配置查询结果".to_string())?
+        .map_err(|error| format!("无法读取 Broker 配置：{error:?}"))?;
+    let mut configs = result
+        .entries
+        .into_iter()
+        .map(|entry| Configuration {
+            name: entry.name,
+            value: if entry.is_sensitive {
+                None
+            } else {
+                entry.value
+            },
+            source: format!("{:?}", entry.source),
+            sensitive: entry.is_sensitive,
+            read_only: entry.is_read_only,
+        })
+        .collect::<Vec<_>>();
+    configs.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    Ok(configs)
+}
+
+#[tauri::command]
+pub async fn kafka_broker(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+    broker_id: i32,
+) -> Result<BrokerDetails, String> {
+    let config = connect(&state, id, revision, false).await?;
+    let (admin, snapshot) =
+        tauri::async_runtime::spawn_blocking(move || broker_snapshot(config, broker_id))
+            .await
+            .map_err(|_| "Kafka Broker 读取任务已停止")??;
+    let (configs, config_error) = match describe_broker_config(&admin, broker_id).await {
+        Ok(configs) => (configs, None),
+        Err(error) => (Vec::new(), Some(error)),
+    };
+    Ok(BrokerDetails {
+        id: snapshot.id,
+        host: snapshot.host,
+        port: snapshot.port,
+        cluster_id: snapshot.cluster_id,
+        controller: snapshot.controller,
+        topic_count: snapshot.topic_count,
+        partition_count: snapshot.partition_count,
+        leader_count: snapshot.leader_count,
+        replica_count: snapshot.replica_count,
+        isr_count: snapshot.isr_count,
+        configs,
+        config_error,
+    })
+}
+
 fn validate_topic(topic: &str) -> Result<(), String> {
     if topic.is_empty()
         || topic.len() > 249

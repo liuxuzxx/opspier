@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
-import {Alert, Button, Descriptions, Empty, Form, Input, InputNumber, Modal, Select, Space, Table, Tabs, Tag, Typography} from 'antd';
-import type {KafkaCluster, KafkaDetails, KafkaMutation, KafkaPage, KafkaPreview, KafkaTopic} from './kafka-model';
+import {Alert, Button, Descriptions, Drawer, Empty, Form, Input, InputNumber, Modal, Select, Space, Table, Tabs, Tag, Typography} from 'antd';
+import type {KafkaBrokerDetails, KafkaCluster, KafkaDetails, KafkaMutation, KafkaPage, KafkaPreview, KafkaTopic} from './kafka-model';
 
 type Target = {id: string; revision: number};
 type MutationForm = {name: string; partitions: number; replication: number; configs?: string; confirmation?: string; configValue?: string};
@@ -198,7 +198,26 @@ export default function KafkaPanel({profileId, revision, readOnly, initial}: {
   const [notice, setNotice] = useState('');
   const [operation, setOperation] = useState<Operation | null>(null);
   const [broker, setBroker] = useState<Broker | null>(null);
+  const [brokerDetails, setBrokerDetails] = useState<KafkaBrokerDetails | null>(null);
+  const [brokerDetailBusy, setBrokerDetailBusy] = useState(false);
+  const [brokerDetailError, setBrokerDetailError] = useState('');
   const target = {id: profileId, revision};
+
+  useEffect(() => {
+    let active = true;
+    setBrokerDetails(null);
+    setBrokerDetailError('');
+    if (!broker) return;
+    setBrokerDetailBusy(true);
+    void invoke<KafkaBrokerDetails>('kafka_broker', {id: profileId, revision, brokerId: broker.id}).then(value => {
+      if (active) setBrokerDetails(value);
+    }).catch(error => {
+      if (active) setBrokerDetailError(String(error));
+    }).finally(() => {
+      if (active) setBrokerDetailBusy(false);
+    });
+    return () => {active = false;};
+  }, [broker, profileId, revision]);
 
   useEffect(() => {
     let active = true;
@@ -305,14 +324,29 @@ export default function KafkaPanel({profileId, revision, readOnly, initial}: {
         </>}
       </Space>},
     ]}/>
-    {broker && <Modal open title={`Broker ${broker.id} 详情`} footer={null} onCancel={() => setBroker(null)}>
-      <Descriptions size="small" column={1} items={[
+    {broker && <Drawer open title={`Broker ${broker.id} 详情`} width={900} onClose={() => setBroker(null)}>
+      <Descriptions size="small" column={2} items={[
         {key: 'id', label: 'Broker ID', children: broker.id},
-        {key: 'role', label: '角色', children: broker.id === cluster.controllerId ? 'Controller' : 'Broker'},
+        {key: 'role', label: '角色', children: brokerDetails?.controller ? 'Controller' : 'Broker'},
         {key: 'host', label: '主机', children: broker.host},
         {key: 'port', label: '端口', children: broker.port},
+        {key: 'cluster', label: '集群 ID', children: brokerDetails?.clusterId ?? '—'},
+        {key: 'topics', label: 'Topic 数量', children: brokerDetails?.topicCount ?? '—'},
+        {key: 'partitions', label: '分区总数', children: brokerDetails?.partitionCount ?? '—'},
+        {key: 'leaders', label: 'Leader 分区', children: brokerDetails?.leaderCount ?? '—'},
+        {key: 'replicas', label: '副本分区', children: brokerDetails?.replicaCount ?? '—'},
+        {key: 'isr', label: 'ISR 分区', children: brokerDetails?.isrCount ?? '—'},
       ]}/>
-    </Modal>}
+      {brokerDetailBusy && <Typography.Text type="secondary">正在读取 Broker 配置…</Typography.Text>}
+      {brokerDetailError && <Alert title={brokerDetailError} type="error" showIcon/>}
+      {brokerDetails?.configError && <Alert title={brokerDetails.configError} type="warning" showIcon/>}
+      {brokerDetails && <Table size="small" rowKey="name" dataSource={brokerDetails.configs} pagination={false} scroll={{y: 420}} columns={[
+        {title: '配置项', dataIndex: 'name'},
+        {title: '值', render: (_, config) => config.sensitive ? '敏感值已隐藏' : config.value ?? '—'},
+        {title: '来源', dataIndex: 'source'},
+        {title: '只读', render: (_, config) => config.readOnly ? '是' : '否'},
+      ]}/>} 
+    </Drawer>}
     {operation && <TopicMutationDialog operation={operation} target={target} brokerCount={cluster.brokers.length}
       close={() => setOperation(null)} saved={(topic, deleted) => {
         setOperation(null);

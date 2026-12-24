@@ -108,6 +108,7 @@ pub fn run() {
             minio_service::minio_delete,
             minio_service::minio_close,
             kafka::kafka_cluster,
+            kafka::kafka_broker,
             kafka::kafka_topic,
             kafka::kafka_messages,
             kafka::kafka_mutate_topic,

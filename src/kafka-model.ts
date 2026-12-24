@@ -24,6 +24,21 @@ export type KafkaCluster = {
   topics: KafkaTopic[];
 };
 
+export type KafkaBrokerDetails = {
+  id: number;
+  host: string;
+  port: number;
+  clusterId: string | null;
+  controller: boolean;
+  topicCount: number;
+  partitionCount: number;
+  leaderCount: number;
+  replicaCount: number;
+  isrCount: number;
+  configs: {name: string; value: string | null; source: string; readOnly: boolean; sensitive: boolean}[];
+  configError: string | null;
+};
+
 export type KafkaDetails = {
   partitions: {id: number; leader: number; replicas: number[]; isr: number[]; error: string | null}[];
   configs: {name: string; value: string | null; source: string; readOnly: boolean; sensitive: boolean}[];
