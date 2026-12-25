@@ -9,6 +9,7 @@ use rdkafka::{
     consumer::{BaseConsumer, Consumer},
     error::KafkaError,
     message::Headers,
+    producer::{FutureProducer, FutureRecord},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -706,6 +707,70 @@ pub async fn kafka_messages(
     tauri::async_runtime::spawn_blocking(move || messages(config, request))
         .await
         .map_err(|_| "Kafka 消息读取任务已停止")?
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProduceRequest {
+    topic: String,
+    partition: Option<i32>,
+    key: Option<String>,
+    value: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProduceResult {
+    partition: i32,
+    offset: i64,
+}
+
+async fn produce_message(
+    config: ClientConfig,
+    request: ProduceRequest,
+) -> Result<ProduceResult, String> {
+    validate_topic(&request.topic)?;
+    if request.partition.is_some_and(|partition| partition < 0)
+        || request.value.len() > 8 * 1024 * 1024
+        || request
+            .key
+            .as_ref()
+            .is_some_and(|key| key.len() > 8 * 1024 * 1024)
+    {
+        return Err("消息分区或内容无效，单条消息上限为 8 MiB".into());
+    }
+    let producer: FutureProducer = config.create().map_err(client_error)?;
+    let topic = request.topic;
+    let key = request.key.unwrap_or_default();
+    let value = request.value;
+    let mut record = FutureRecord::to(&topic).payload(value.as_bytes());
+    if !key.is_empty() {
+        record = record.key(key.as_bytes());
+    }
+    if let Some(partition) = request.partition {
+        record = record.partition(partition);
+    }
+    match producer
+        .send(record, rdkafka::util::Timeout::After(TIMEOUT))
+        .await
+    {
+        Ok(delivery) => Ok(ProduceResult {
+            partition: delivery.partition,
+            offset: delivery.offset,
+        }),
+        Err((error, _)) => Err(format!("Kafka 消息发送失败：{error}")),
+    }
+}
+
+#[tauri::command]
+pub async fn kafka_produce(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+    request: ProduceRequest,
+) -> Result<ProduceResult, String> {
+    let config = connect(&state, id, revision, true).await?;
+    produce_message(config, request).await
 }
 
 #[derive(Serialize)]

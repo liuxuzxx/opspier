@@ -92,7 +92,41 @@ function MessagePayload({label, value, onCopy}: {label: string; value: KafkaPrev
   </Card>;
 }
 
-function MessageBrowser({target, topic, partitions}: {target: Target; topic: string; partitions: KafkaDetails['partitions']}) {
+type ProduceForm = {key?: string; value: string};
+
+function ProduceDialog({target, topic, partition, initial, close, sent}: {
+  target: Target; topic: string; partition: number; initial?: KafkaRecord; close: () => void; sent: () => void;
+}) {
+  const [form] = Form.useForm<ProduceForm>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function submit() {
+    setBusy(true);
+    setError('');
+    try {
+      const value = await form.validateFields();
+      await invoke('kafka_produce', {...target, request: {topic, partition, key: value.key?.trim() || null, value: value.value}});
+      sent();
+      close();
+    } catch (reason) {
+      if (!(reason && typeof reason === 'object' && 'errorFields' in reason)) setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <Modal open title={initial ? '重发 Kafka 消息' : '发送 Kafka 消息'} onCancel={close} onOk={() => void submit()}
+    okText={initial ? '重发' : '发送'} cancelText="取消" confirmLoading={busy} closable={!busy} keyboard={!busy} maskClosable={!busy}>
+    {error && <Alert title={error} type="error" showIcon/>}
+    <Form form={form} layout="vertical" disabled={busy} initialValues={{key: initial?.key?.text ?? '', value: initial?.value?.text ?? ''}}>
+      <Form.Item label="Topic"><Typography.Text code>{topic}</Typography.Text></Form.Item>
+      <Form.Item label="分区"><Typography.Text>{partition}</Typography.Text></Form.Item>
+      <Form.Item name="key" label="Key" rules={[{max: 8 * 1024 * 1024, message: 'Key 最大 8 MiB'}]}><Input.TextArea rows={2}/></Form.Item>
+      <Form.Item name="value" label="Value" rules={[{required: true, message: 'Value 不能为空'}, {max: 8 * 1024 * 1024, message: 'Value 最大 8 MiB'}]}><Input.TextArea rows={8}/></Form.Item>
+    </Form>
+  </Modal>;
+}
+
+function MessageBrowser({target, topic, partitions, editable}: {target: Target; topic: string; partitions: KafkaDetails['partitions']; editable: boolean}) {
   const {message} = AntApp.useApp();
   const [partition, setPartition] = useState(partitions[0]?.id);
   const [offset, setOffset] = useState('');
@@ -100,6 +134,7 @@ function MessageBrowser({target, topic, partitions}: {target: Target; topic: str
   const [page, setPage] = useState<KafkaPage | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [produce, setProduce] = useState<KafkaRecord | null | undefined>(undefined);
   const running = useRef(false);
 
   async function read(start: string) {
@@ -159,6 +194,7 @@ function MessageBrowser({target, topic, partitions}: {target: Target; topic: str
       <InputNumber aria-label="读取条数" min={1} max={100} precision={0} value={limit} disabled={busy}
         onChange={value => setLimit(value ?? 20)}/>
       <Button type="primary" loading={busy} disabled={partition === undefined} onClick={() => void read(offset)}>读取消息</Button>
+      {editable && <Button onClick={() => setProduce(null)}>发送消息</Button>}
       {page?.nextOffset && <Button disabled={busy} onClick={() => {
         const next = page.nextOffset!;
         setOffset(next);
@@ -174,6 +210,7 @@ function MessageBrowser({target, topic, partitions}: {target: Target; topic: str
           <Space wrap>
             <Button size="small" icon={<CopyOutlined/>} onClick={() => void copy(messageContent(record), '整条消息')}>复制整条消息</Button>
             <Button size="small" icon={<DownloadOutlined/>} onClick={() => downloadMessage(record)}>下载整条消息</Button>
+            {editable && <Button size="small" onClick={() => setProduce(record)}>重发消息</Button>}
           </Space>
           <MessagePayload label="Key" value={record.key} onCopy={copy}/>
           <MessagePayload label="Value" value={record.value} onCopy={copy}/>
@@ -189,6 +226,8 @@ function MessageBrowser({target, topic, partitions}: {target: Target; topic: str
           {title: 'Value', dataIndex: ['value', 'text'], ellipsis: true},
         ]}/>
     </>}
+    {produce !== undefined && <ProduceDialog target={target} topic={topic} partition={partition ?? 0} initial={produce ?? undefined}
+      close={() => setProduce(undefined)} sent={() => void message.success('Kafka 消息已发送')}/>}
   </Space>;
 }
 
@@ -478,7 +517,7 @@ export default function KafkaPanel({profileId, revision, readOnly, initial}: {
                     {config.source === 'DynamicTopic' && <Button size="small" onClick={() => setOperation({kind: 'reset', topic: selected, config})}>移除覆盖</Button>}
                   </Space> : '—'},
               ]}/>},
-            {key: 'messages', label: '消息', children: <MessageBrowser target={target} topic={name} partitions={details.partitions}/>},
+            {key: 'messages', label: '消息', children: <MessageBrowser target={target} topic={name} partitions={details.partitions} editable={!!editable}/>},
           ]}/> : !detailBusy && !detailError && <Empty description="暂无 Topic 详情"/>}
         </>}
       </Space>},
