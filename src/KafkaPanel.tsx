@@ -231,6 +231,210 @@ function MessageBrowser({target, topic, partitions, editable}: {target: Target; 
   </Space>;
 }
 
+function ConnectPanel({target, editable}: {target: Target; editable: boolean}) {
+  const {message} = AntApp.useApp();
+  const [connectors, setConnectors] = useState<string[]>([]);
+  const [selected, setSelected] = useState('');
+  const [detail, setDetail] = useState<unknown>(null);
+  const [config, setConfig] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  async function refresh() {
+    setLoading(true);
+    setError('');
+    try {
+      const values = await invoke<string[]>('kafka_connectors', target);
+      setConnectors(values);
+      if (selected && values.includes(selected)) return;
+      setSelected(values[0] ?? '');
+    } catch (reason) {
+      setError(String(reason));
+      setConnectors([]);
+      setSelected('');
+      setDetail(null);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function load(name: string) {
+    if (!name) { setDetail(null); setConfig(''); return; }
+    setLoading(true);
+    setError('');
+    try {
+      const [value, settings] = await Promise.all([
+        invoke<unknown>('kafka_connector_detail', {...target, name}),
+        invoke<Record<string, string>>('kafka_connector_config', {...target, name}),
+      ]);
+      setDetail(value);
+      setConfig(JSON.stringify(settings, null, 2));
+    } catch (reason) {
+      setError(String(reason));
+      setDetail(null);
+      setConfig('');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function save() {
+    try {
+      const value = JSON.parse(config) as unknown;
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('配置必须是 JSON 对象');
+      await invoke('kafka_connector_put_config', {...target, request: {name: selected, config: value}});
+      void message.success('Connector 配置已保存');
+      await load(selected);
+    } catch (reason) {
+      void message.error(String(reason));
+    }
+  }
+
+  async function restart(task?: number) {
+    try {
+      if (task === undefined) await invoke('kafka_connector_restart', {...target, name: selected});
+      else await invoke('kafka_connector_restart_task', {...target, request: {name: selected, task}});
+      void message.success(task === undefined ? 'Connector 已重启' : `Task ${task} 已重启`);
+      await load(selected);
+    } catch (reason) {
+      void message.error(String(reason));
+    }
+  }
+
+  useEffect(() => { void refresh(); }, [target.id, target.revision]);
+  useEffect(() => { if (selected) void load(selected); }, [selected]);
+
+  return <Space orientation="vertical" style={{width: '100%'}}>
+    <Space wrap>
+      <Button loading={loading} onClick={() => void refresh()}>刷新 Connect</Button>
+      <Select aria-label="Connector" style={{minWidth: 300}} placeholder="选择 Connector" value={selected || undefined}
+        options={connectors.map(value => ({value, label: value}))} onChange={value => setSelected(value)} loading={loading}/>
+      {editable && selected && <Button onClick={() => void restart()}>重启 Connector</Button>}
+    </Space>
+    {error && <Alert title={`${error}。请先在 Kafka 连接中配置 Kafka Connect 地址。`} type="warning" showIcon/>}
+    {detail !== null && <Card size="small" title="Connector 状态"><pre style={{margin: 0, maxHeight: 260, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'}}>{JSON.stringify(detail, null, 2)}</pre></Card>}
+    {selected && <Card size="small" title={<Space><span>Connector 配置</span>{editable && <Button size="small" type="primary" onClick={() => void save()}>保存配置</Button>}</Space>}>
+      <Input.TextArea value={config} onChange={event => setConfig(event.target.value)} disabled={!editable || loading} autoSize={{minRows: 8, maxRows: 24}}/>
+      <Typography.Text type="secondary">配置保存后可重新读取状态。Task 重启请在 Connector 状态中确认 task 编号后使用 Kafka Connect API。</Typography.Text>
+    </Card>}
+  </Space>;
+}
+
+type SchemaForm = {subject: string; schemaType: string; schema: string};
+
+type SchemaValue = {schema?: string; schemaType?: string; id?: number; version?: number; [key: string]: unknown};
+
+function SchemaRegistryPanel({target, editable}: {target: Target; editable: boolean}) {
+  const {message} = AntApp.useApp();
+  const [subjects, setSubjects] = useState<string[]>([]);
+  const [subject, setSubject] = useState('');
+  const [versions, setVersions] = useState<number[]>([]);
+  const [version, setVersion] = useState('latest');
+  const [schema, setSchema] = useState<SchemaValue | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [registerOpen, setRegisterOpen] = useState(false);
+  const [form] = Form.useForm<SchemaForm>();
+
+  async function refresh() {
+    setLoading(true);
+    setError('');
+    try {
+      const value = await invoke<string[]>('kafka_schema_subjects', target);
+      setSubjects(value);
+      if (subject && value.includes(subject)) return;
+      setSubject(value[0] ?? '');
+    } catch (reason) {
+      setError(String(reason));
+      setSubjects([]);
+      setSubject('');
+      setSchema(null);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function load(subjectName: string) {
+    if (!subjectName) { setVersions([]); setSchema(null); return; }
+    try {
+      const values = await invoke<number[]>('kafka_schema_versions', {...target, subject: subjectName});
+      setVersions(values);
+      const latest = values.at(-1);
+      setVersion(latest === undefined ? 'latest' : String(latest));
+      setSchema(await invoke<SchemaValue>('kafka_schema_get', {...target, subject: subjectName, version: 'latest'}));
+    } catch (reason) {
+      setError(String(reason));
+      setVersions([]);
+      setSchema(null);
+    }
+  }
+
+  async function loadVersion(value: string) {
+    setVersion(value);
+    if (!subject) return;
+    try {
+      setSchema(await invoke<SchemaValue>('kafka_schema_get', {...target, subject, version: value}));
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function register() {
+    try {
+      const value = await form.validateFields();
+      await invoke('kafka_schema_register', {...target, request: {subject: value.subject.trim(), schema: value.schema, schemaType: value.schemaType || null}});
+      setRegisterOpen(false);
+      void message.success('Schema 已注册');
+      setSubject(value.subject.trim());
+      await refresh();
+      await load(value.subject.trim());
+    } catch (reason) {
+      if (!(reason && typeof reason === 'object' && 'errorFields' in reason)) void message.error(String(reason));
+    }
+  }
+
+  async function remove() {
+    if (!subject) return;
+    try {
+      await invoke('kafka_schema_delete', {...target, subject});
+      void message.success('Schema subject 已删除');
+      setSubject('');
+      setSchema(null);
+      await refresh();
+    } catch (reason) {
+      void message.error(String(reason));
+    }
+  }
+
+  useEffect(() => { void refresh(); }, [target.id, target.revision]);
+  useEffect(() => { if (subject) void load(subject); }, [subject]);
+
+  return <Space orientation="vertical" style={{width: '100%'}}>
+    <Space wrap>
+      <Button loading={loading} onClick={() => void refresh()}>刷新 Schema</Button>
+      {editable && <Button type="primary" onClick={() => {form.resetFields(); setRegisterOpen(true);}}>注册 Schema</Button>}
+      <Select aria-label="Schema subject" style={{minWidth: 280}} placeholder="选择 subject" value={subject || undefined}
+        options={subjects.map(value => ({value, label: value}))} onChange={value => setSubject(value)} loading={loading}/>
+      <Select aria-label="Schema version" style={{width: 130}} value={version} disabled={!subject || versions.length === 0}
+        options={versions.map(value => ({value: String(value), label: `版本 ${value}`}))} onChange={value => void loadVersion(value)}/>
+      {editable && subject && <Popconfirm title="删除 Schema subject？" description={`将删除 ${subject} 的全部版本。`} okText="删除" cancelText="取消" okButtonProps={{danger: true}} onConfirm={() => void remove()}>
+        <Button danger>删除 subject</Button>
+      </Popconfirm>}
+    </Space>
+    {error && <Alert title={`${error}。请先在 Kafka 连接中配置 Schema Registry 地址。`} type="warning" showIcon/>}
+    {schema && <Card size="small" title={<Space><span>{subject}</span><Tag>{schema.schemaType ?? 'AVRO'}</Tag><Tag>版本 {version}</Tag></Space>}>
+      <pre style={{margin: 0, maxHeight: 520, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'}}>{JSON.stringify(schema, null, 2)}</pre>
+    </Card>}
+    <Modal open={registerOpen} title="注册 Schema" onCancel={() => setRegisterOpen(false)} onOk={() => void register()} okText="注册" cancelText="取消">
+      <Form form={form} layout="vertical" initialValues={{schemaType: 'AVRO'}}>
+        <Form.Item name="subject" label="Subject" rules={[{required: true, max: 512}]}><Input/></Form.Item>
+        <Form.Item name="schemaType" label="类型"><Select options={['AVRO', 'JSON', 'PROTOBUF'].map(value => ({value, label: value}))}/></Form.Item>
+        <Form.Item name="schema" label="Schema JSON" rules={[{required: true, max: 1024 * 1024}]}><Input.TextArea rows={12} placeholder='{"type":"record","name":"Example","fields":[]}'/></Form.Item>
+      </Form>
+    </Modal>
+  </Space>;
+}
+
 function ConsumerGroups({target, editable}: {target: Target; editable: boolean}) {
   const {message} = AntApp.useApp();
   const [groups, setGroups] = useState<KafkaConsumerGroup[]>([]);
@@ -522,6 +726,8 @@ export default function KafkaPanel({profileId, revision, readOnly, initial}: {
         </>}
       </Space>},
       {key: 'groups', label: '消费者组', children: <ConsumerGroups target={target} editable={!readOnly}/>},
+      {key: 'schemas', label: 'Schema Registry', children: <SchemaRegistryPanel target={target} editable={!readOnly}/>},
+      {key: 'connect', label: 'Kafka Connect', children: <ConnectPanel target={target} editable={!readOnly}/>},
     ]}/>
     {broker && <Drawer
       open

@@ -33,6 +33,10 @@ pub struct KafkaSettings {
     ca_file: String,
     #[serde(default = "default_read_only")]
     read_only: bool,
+    #[serde(default)]
+    schema_registry_url: String,
+    #[serde(default)]
+    connect_url: String,
 }
 
 fn default_read_only() -> bool {
@@ -48,6 +52,8 @@ impl KafkaSettings {
             &self.sasl_mechanism,
             &self.username,
             &self.ca_file,
+            &self.schema_registry_url,
+            &self.connect_url,
         ))
         .unwrap_or_default()
     }
@@ -103,6 +109,8 @@ impl KafkaSettings {
                     && self.ca_file.len() <= 4096
                     && Path::new(&self.ca_file).is_absolute()
                     && !self.ca_file.chars().any(char::is_control)))
+            && valid_http_endpoint(&self.schema_registry_url)
+            && valid_http_endpoint(&self.connect_url)
     }
 
     fn client(&self, secret: Option<Vec<u8>>) -> Result<ClientConfig, String> {
@@ -128,6 +136,21 @@ impl KafkaSettings {
         }
         Ok(config)
     }
+}
+
+fn valid_http_endpoint(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    if value.len() > 2048 || value.chars().any(char::is_control) {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(value) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
 }
 
 async fn connect(
@@ -850,6 +873,445 @@ pub async fn kafka_delete_group(
     delete_consumer_group(config, group).await
 }
 
+async fn http_context(
+    state: &Connections,
+    id: String,
+    revision: u64,
+) -> Result<(KafkaSettings, Option<Vec<u8>>), String> {
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || {
+        let resolved = store.resolve(&id, revision)?;
+        let ProfileSettings::Kafka(settings) = resolved.profile.settings else {
+            return Err("连接类型不是 Kafka".into());
+        };
+        Ok((settings, resolved.secret))
+    })
+    .await
+    .map_err(|_| "Kafka HTTP 配置读取任务已停止")?
+}
+
+fn http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "Kafka HTTP 客户端创建失败".into())
+}
+
+fn http_auth(settings: &KafkaSettings, secret: Option<Vec<u8>>) -> Result<Option<String>, String> {
+    if !settings.uses_sasl() {
+        return Ok(None);
+    }
+    String::from_utf8(secret.ok_or("此连接尚无密码，请编辑后保存")?)
+        .map(Some)
+        .map_err(|_| "Kafka 密码格式无效".into())
+}
+
+fn path_segment(value: &str) -> String {
+    value.bytes().fold(String::new(), |mut output, byte| {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            output.push(byte as char);
+        } else {
+            output.push_str(&format!("%{byte:02X}"));
+        }
+        output
+    })
+}
+
+fn auth_request(
+    request: reqwest::RequestBuilder,
+    settings: &KafkaSettings,
+    auth: Option<&str>,
+) -> reqwest::RequestBuilder {
+    match auth {
+        Some(password) => request.basic_auth(&settings.username, Some(password)),
+        None => request,
+    }
+}
+
+fn http_endpoint(base: &str, path: &str) -> Result<url::Url, String> {
+    if !valid_http_endpoint(base) {
+        return Err("Kafka HTTP 地址未配置或无效".into());
+    }
+    url::Url::parse(base)
+        .and_then(|url| url.join(path))
+        .map_err(|_| "Kafka HTTP 地址无效".into())
+}
+
+async fn schema_response(response: reqwest::Response) -> Result<serde_json::Value, String> {
+    let status = response.status();
+    let body = response
+        .text()
+        .await
+        .map_err(|_| "Schema Registry 响应读取失败")?;
+    if !status.is_success() {
+        return Err(format!("Schema Registry 返回 HTTP {}", status.as_u16()));
+    }
+    serde_json::from_str(&body).map_err(|_| "Schema Registry 返回了无效 JSON".into())
+}
+
+#[tauri::command]
+pub async fn kafka_schema_subjects(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+) -> Result<Vec<String>, String> {
+    let (settings, secret) = http_context(&state, id, revision).await?;
+    let client = http_client()?;
+    let auth = http_auth(&settings, secret)?;
+    let response = auth_request(
+        client.get(http_endpoint(&settings.schema_registry_url, "subjects")?),
+        &settings,
+        auth.as_deref(),
+    )
+    .send()
+    .await
+    .map_err(|_| "Schema Registry 请求失败")?;
+    let value = schema_response(response).await?;
+    let subjects = value
+        .as_array()
+        .ok_or("Schema Registry subjects 响应格式无效")?
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or("Schema Registry subject 格式无效")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(subjects)
+}
+
+#[tauri::command]
+pub async fn kafka_schema_versions(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+    subject: String,
+) -> Result<Vec<i64>, String> {
+    if subject.is_empty() || subject.len() > 512 || subject.chars().any(char::is_control) {
+        return Err("Schema subject 无效".into());
+    }
+    let (settings, secret) = http_context(&state, id, revision).await?;
+    let client = http_client()?;
+    let auth = http_auth(&settings, secret)?;
+    let path = format!("subjects/{}/versions", path_segment(&subject));
+    let response = auth_request(
+        client.get(http_endpoint(&settings.schema_registry_url, &path)?),
+        &settings,
+        auth.as_deref(),
+    )
+    .send()
+    .await
+    .map_err(|_| "Schema Registry 请求失败")?;
+    let value = schema_response(response).await?;
+    value
+        .as_array()
+        .ok_or("Schema Registry 版本响应格式无效")?
+        .iter()
+        .map(|item| {
+            item.as_i64()
+                .ok_or_else(|| "Schema Registry 版本格式无效".to_string())
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub async fn kafka_schema_get(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+    subject: String,
+    version: String,
+) -> Result<serde_json::Value, String> {
+    if subject.is_empty()
+        || subject.len() > 512
+        || subject.chars().any(char::is_control)
+        || version.is_empty()
+        || version.len() > 32
+    {
+        return Err("Schema subject 或版本无效".into());
+    }
+    let (settings, secret) = http_context(&state, id, revision).await?;
+    let client = http_client()?;
+    let auth = http_auth(&settings, secret)?;
+    let path = format!(
+        "subjects/{}/versions/{}",
+        path_segment(&subject),
+        path_segment(&version)
+    );
+    let response = auth_request(
+        client.get(http_endpoint(&settings.schema_registry_url, &path)?),
+        &settings,
+        auth.as_deref(),
+    )
+    .send()
+    .await
+    .map_err(|_| "Schema Registry 请求失败")?;
+    schema_response(response).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SchemaRegisterRequest {
+    subject: String,
+    schema: String,
+    schema_type: Option<String>,
+}
+
+#[tauri::command]
+pub async fn kafka_schema_register(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+    request: SchemaRegisterRequest,
+) -> Result<i64, String> {
+    if request.subject.is_empty()
+        || request.subject.len() > 512
+        || request.subject.chars().any(char::is_control)
+        || request.schema.is_empty()
+        || request.schema.len() > 1024 * 1024
+        || request
+            .schema_type
+            .as_ref()
+            .is_some_and(|value| !["AVRO", "JSON", "PROTOBUF"].contains(&value.as_str()))
+    {
+        return Err("Schema subject、类型或内容无效".into());
+    }
+    let (settings, secret) = http_context(&state, id, revision).await?;
+    let client = http_client()?;
+    let auth = http_auth(&settings, secret)?;
+    let path = format!("subjects/{}/versions", path_segment(&request.subject));
+    let mut body = serde_json::json!({"schema": request.schema});
+    if let Some(schema_type) = request.schema_type {
+        body["schemaType"] = schema_type.into();
+    }
+    let response = auth_request(
+        client
+            .post(http_endpoint(&settings.schema_registry_url, &path)?)
+            .json(&body),
+        &settings,
+        auth.as_deref(),
+    )
+    .send()
+    .await
+    .map_err(|_| "Schema Registry 请求失败")?;
+    let value = schema_response(response).await?;
+    value
+        .get("id")
+        .and_then(serde_json::Value::as_i64)
+        .ok_or("Schema Registry 未返回版本 ID".into())
+}
+
+#[tauri::command]
+pub async fn kafka_schema_delete(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+    subject: String,
+) -> Result<Vec<i64>, String> {
+    if subject.is_empty() || subject.len() > 512 || subject.chars().any(char::is_control) {
+        return Err("Schema subject 无效".into());
+    }
+    let (settings, secret) = http_context(&state, id, revision).await?;
+    let client = http_client()?;
+    let auth = http_auth(&settings, secret)?;
+    let path = format!("subjects/{}", path_segment(&subject));
+    let response = auth_request(
+        client.delete(http_endpoint(&settings.schema_registry_url, &path)?),
+        &settings,
+        auth.as_deref(),
+    )
+    .send()
+    .await
+    .map_err(|_| "Schema Registry 请求失败")?;
+    let value = schema_response(response).await?;
+    value
+        .as_array()
+        .ok_or("Schema Registry 删除响应格式无效")?
+        .iter()
+        .map(|item| item.as_i64().ok_or("Schema Registry 版本格式无效".into()))
+        .collect()
+}
+
+fn connect_path(name: &str, suffix: &str) -> Result<String, String> {
+    if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
+        return Err("Kafka Connect 名称无效".into());
+    }
+    Ok(format!("connectors/{}/{}", path_segment(name), suffix))
+}
+
+#[tauri::command]
+pub async fn kafka_connectors(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+) -> Result<Vec<String>, String> {
+    let (settings, secret) = http_context(&state, id, revision).await?;
+    let client = http_client()?;
+    let auth = http_auth(&settings, secret)?;
+    let response = auth_request(
+        client.get(http_endpoint(&settings.connect_url, "connectors")?),
+        &settings,
+        auth.as_deref(),
+    )
+    .send()
+    .await
+    .map_err(|_| "Kafka Connect 请求失败")?;
+    let value = schema_response(response).await?;
+    value
+        .as_array()
+        .ok_or("Kafka Connect connectors 响应格式无效")?
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "Kafka Connect connector 名称无效".to_string())
+        })
+        .collect()
+}
+
+async fn connect_get(
+    state: &Connections,
+    id: String,
+    revision: u64,
+    name: String,
+    suffix: &str,
+) -> Result<serde_json::Value, String> {
+    let path = connect_path(&name, suffix)?;
+    let (settings, secret) = http_context(state, id, revision).await?;
+    let client = http_client()?;
+    let auth = http_auth(&settings, secret)?;
+    let response = auth_request(
+        client.get(http_endpoint(&settings.connect_url, &path)?),
+        &settings,
+        auth.as_deref(),
+    )
+    .send()
+    .await
+    .map_err(|_| "Kafka Connect 请求失败")?;
+    schema_response(response).await
+}
+
+#[tauri::command]
+pub async fn kafka_connector_detail(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+    name: String,
+) -> Result<serde_json::Value, String> {
+    connect_get(&state, id, revision, name, "").await
+}
+
+#[tauri::command]
+pub async fn kafka_connector_config(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+    name: String,
+) -> Result<serde_json::Value, String> {
+    connect_get(&state, id, revision, name, "config").await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConnectorConfigRequest {
+    name: String,
+    config: serde_json::Value,
+}
+
+#[tauri::command]
+pub async fn kafka_connector_put_config(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+    request: ConnectorConfigRequest,
+) -> Result<serde_json::Value, String> {
+    if !request.config.is_object() {
+        return Err("Kafka Connect 配置必须是 JSON 对象".into());
+    }
+    let path = connect_path(&request.name, "config")?;
+    let (settings, secret) = http_context(&state, id, revision).await?;
+    let client = http_client()?;
+    let auth = http_auth(&settings, secret)?;
+    let response = auth_request(
+        client
+            .put(http_endpoint(&settings.connect_url, &path)?)
+            .json(&request.config),
+        &settings,
+        auth.as_deref(),
+    )
+    .send()
+    .await
+    .map_err(|_| "Kafka Connect 请求失败")?;
+    schema_response(response).await
+}
+
+async fn connect_post(
+    state: &Connections,
+    id: String,
+    revision: u64,
+    name: String,
+    suffix: &str,
+) -> Result<(), String> {
+    let path = connect_path(&name, suffix)?;
+    let (settings, secret) = http_context(state, id, revision).await?;
+    let client = http_client()?;
+    let auth = http_auth(&settings, secret)?;
+    let response = auth_request(
+        client.post(http_endpoint(&settings.connect_url, &path)?),
+        &settings,
+        auth.as_deref(),
+    )
+    .send()
+    .await
+    .map_err(|_| "Kafka Connect 请求失败")?;
+    if response.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Kafka Connect 返回 HTTP {}",
+            response.status().as_u16()
+        ))
+    }
+}
+
+#[tauri::command]
+pub async fn kafka_connector_restart(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+    name: String,
+) -> Result<(), String> {
+    connect_post(&state, id, revision, name, "restart").await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConnectorTaskRequest {
+    name: String,
+    task: u32,
+}
+
+#[tauri::command]
+pub async fn kafka_connector_restart_task(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+    request: ConnectorTaskRequest,
+) -> Result<(), String> {
+    if request.task > 10000 {
+        return Err("Kafka Connect task 编号无效".into());
+    }
+    connect_post(
+        &state,
+        id,
+        revision,
+        request.name,
+        &format!("tasks/{}/restart", request.task),
+    )
+    .await
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub enum TopicMutation {
@@ -1151,6 +1613,8 @@ mod tests {
             username: String::new(),
             ca_file: String::new(),
             read_only: true,
+            schema_registry_url: String::new(),
+            connect_url: String::new(),
         }
     }
 

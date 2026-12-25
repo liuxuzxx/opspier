@@ -37,6 +37,8 @@ export default function KafkaDialog({profile, onClose, onSaved}: {
         username: authenticated ? values.username.trim() : '',
         caFile: values.securityProtocol.endsWith('SSL') ? values.caFile?.trim() ?? '' : '',
         readOnly: values.readOnly,
+        schemaRegistryUrl: values.schemaRegistryUrl?.trim() ?? '',
+        connectUrl: values.connectUrl?.trim() ?? '',
       };
       if (authenticated && !replace && previous && !credentialTargetUnchanged(previous, settings)) {
         throw 'Kafka 认证目标已变化，请勾选替换密码。';
@@ -71,6 +73,7 @@ export default function KafkaDialog({profile, onClose, onSaved}: {
     <Form form={form} layout="vertical" disabled={busy} initialValues={{
       name: profile?.name, securityProtocol: 'PLAINTEXT', readOnly: true,
       ...previous, saslMechanism: previous?.saslMechanism || 'SCRAM-SHA-256',
+      schemaRegistryUrl: previous?.schemaRegistryUrl ?? '', connectUrl: previous?.connectUrl ?? '',
     }}>
       <Form.Item name="name" label="连接名称" rules={[{max: 80}]}><Input autoFocus/></Form.Item>
       <Form.Item name="bootstrapServers" label="Bootstrap Servers" rules={[{required: true, max: 8192}]}>
@@ -82,6 +85,12 @@ export default function KafkaDialog({profile, onClose, onSaved}: {
       {selected.endsWith('SSL') && <Form.Item name="caFile" label="CA 文件绝对路径（可选）">
         <Input placeholder="留空使用系统信任的 CA" autoComplete="off"/>
       </Form.Item>}
+      <Form.Item name="schemaRegistryUrl" label="Schema Registry 地址（可选）" rules={[{max: 2048}, {pattern: /^(https?):\/\//, message: '请输入 http:// 或 https:// 地址'}]}>
+        <Input placeholder="http://schema-registry:8081" autoComplete="off"/>
+      </Form.Item>
+      <Form.Item name="connectUrl" label="Kafka Connect 地址（可选）" rules={[{max: 2048}, {pattern: /^(https?):\/\//, message: '请输入 http:// 或 https:// 地址'}]}>
+        <Input placeholder="http://kafka-connect:8083" autoComplete="off"/>
+      </Form.Item>
       {sasl && <>
         {selected === 'SASL_PLAINTEXT' && <Alert type="warning" title="SASL_PLAINTEXT 不加密网络流量"/>}
         <Form.Item name="saslMechanism" label="SASL 机制" rules={[{required: true}]}>

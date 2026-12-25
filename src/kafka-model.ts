@@ -7,6 +7,8 @@ export type KafkaSettings = {
   username: string;
   caFile: string;
   readOnly: boolean;
+  schemaRegistryUrl: string;
+  connectUrl: string;
 };
 
 export type KafkaConsumerGroup = {

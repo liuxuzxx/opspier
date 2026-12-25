@@ -17,7 +17,7 @@ export function credentialTargetUnchanged(before:Record<string,unknown>,after:Re
  const target=(s:Record<string,unknown>):string|undefined=>{
   if(s.driver==='ssh')return JSON.stringify([s.driver,s.host,s.port,s.username,s.authentication,s.privateKeyPath]);
   if(s.driver==='mysql'||s.driver==='doris')return JSON.stringify([s.driver,s.host,s.port,s.username,s.tls]);
-  if(s.driver==='kafka')return JSON.stringify([s.driver,s.bootstrapServers,s.securityProtocol,s.saslMechanism,s.username,s.caFile]);
+  if(s.driver==='kafka')return JSON.stringify([s.driver,s.bootstrapServers,s.securityProtocol,s.saslMechanism,s.username,s.caFile,s.schemaRegistryUrl,s.connectUrl]);
   if(s.driver==='nacos')return JSON.stringify([s.driver,s.endpoint,s.authentication]);
   if(s.driver==='minio')return JSON.stringify([s.driver,s.endpoint,s.region]);
   if(s.driver==='kubernetes'&&typeof s.snapshotId==='string')return JSON.stringify([s.driver,s.snapshotId]);
