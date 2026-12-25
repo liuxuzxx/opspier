@@ -708,6 +708,83 @@ pub async fn kafka_messages(
         .map_err(|_| "Kafka 消息读取任务已停止")?
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsumerGroup {
+    name: String,
+    state: String,
+    protocol: String,
+    protocol_type: String,
+    members: usize,
+}
+
+fn consumer_groups(config: ClientConfig) -> Result<Vec<ConsumerGroup>, String> {
+    let admin: Admin = config.create().map_err(client_error)?;
+    let groups = admin
+        .inner()
+        .fetch_group_list(None, TIMEOUT)
+        .map_err(client_error)?;
+    let mut result = groups
+        .groups()
+        .iter()
+        .map(|group| ConsumerGroup {
+            name: group.name().to_owned(),
+            state: group.state().to_owned(),
+            protocol: group.protocol().to_owned(),
+            protocol_type: group.protocol_type().to_owned(),
+            members: group.members().len(),
+        })
+        .collect::<Vec<_>>();
+    result.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn kafka_groups(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+) -> Result<Vec<ConsumerGroup>, String> {
+    let config = connect(&state, id, revision, false).await?;
+    tauri::async_runtime::spawn_blocking(move || consumer_groups(config))
+        .await
+        .map_err(|_| "Kafka 消费者组读取任务已停止")?
+}
+
+fn valid_group_name(group: &str) -> bool {
+    !group.is_empty()
+        && group.len() <= 249
+        && !group.chars().any(char::is_control)
+        && !group.contains('\0')
+}
+
+async fn delete_consumer_group(config: ClientConfig, group: String) -> Result<(), String> {
+    let admin: Admin = config.create().map_err(client_error)?;
+    let result = admin
+        .delete_groups(&[group.as_str()], &admin_options())
+        .await
+        .map_err(client_error)?;
+    match result.into_iter().next() {
+        Some(Ok(_)) => Ok(()),
+        Some(Err((_, error))) => Err(format!("Kafka 删除消费者组失败：{error:?}")),
+        None => Err("Kafka 未返回消费者组删除结果".into()),
+    }
+}
+
+#[tauri::command]
+pub async fn kafka_delete_group(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+    group: String,
+) -> Result<(), String> {
+    if !valid_group_name(&group) {
+        return Err("消费者组名称无效".into());
+    }
+    let config = connect(&state, id, revision, true).await?;
+    delete_consumer_group(config, group).await
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub enum TopicMutation {

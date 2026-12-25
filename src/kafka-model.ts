@@ -9,6 +9,14 @@ export type KafkaSettings = {
   readOnly: boolean;
 };
 
+export type KafkaConsumerGroup = {
+  name: string;
+  state: string;
+  protocol: string;
+  protocolType: string;
+  members: number;
+};
+
 export type KafkaTopic = {
   name: string;
   partitions: number;

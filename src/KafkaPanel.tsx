@@ -1,8 +1,8 @@
 import {useEffect, useRef, useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {writeText} from '@tauri-apps/plugin-clipboard-manager';
-import {Alert, App as AntApp, Button, Card, Collapse, Descriptions, Drawer, Empty, Form, Input, InputNumber, Modal, Select, Space, Statistic, Table, Tabs, Tag, Typography} from 'antd';
-import type {KafkaBrokerDetails, KafkaCluster, KafkaDetails, KafkaMutation, KafkaPage, KafkaPreview, KafkaTopic} from './kafka-model';
+import {Alert, App as AntApp, Button, Card, Collapse, Descriptions, Drawer, Empty, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Statistic, Table, Tabs, Tag, Typography} from 'antd';
+import type {KafkaBrokerDetails, KafkaCluster, KafkaConsumerGroup, KafkaDetails, KafkaMutation, KafkaPage, KafkaPreview, KafkaTopic} from './kafka-model';
 import {CopyOutlined, DownloadOutlined} from '@ant-design/icons';
 
 type Target = {id: string; revision: number};
@@ -189,6 +189,61 @@ function MessageBrowser({target, topic, partitions}: {target: Target; topic: str
           {title: 'Value', dataIndex: ['value', 'text'], ellipsis: true},
         ]}/>
     </>}
+  </Space>;
+}
+
+function ConsumerGroups({target, editable}: {target: Target; editable: boolean}) {
+  const {message} = AntApp.useApp();
+  const [groups, setGroups] = useState<KafkaConsumerGroup[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  async function refresh() {
+    setLoading(true);
+    setError('');
+    try {
+      setGroups(await invoke<KafkaConsumerGroup[]>('kafka_groups', target));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function remove(group: string) {
+    try {
+      await invoke('kafka_delete_group', {...target, group});
+      void message.success(`消费者组 ${group} 已删除`);
+      await refresh();
+    } catch (reason) {
+      void message.error(String(reason));
+    }
+  }
+
+  useEffect(() => {
+    void refresh();
+  }, [target.id, target.revision]);
+
+  return <Space orientation="vertical" style={{width: '100%'}}>
+    <Space wrap>
+      <Button loading={loading} onClick={() => void refresh()}>刷新消费者组</Button>
+      <Typography.Text type="secondary">显示集群当前可见的消费者组和成员状态</Typography.Text>
+    </Space>
+    {error && <Alert title={error} type="error" showIcon/>}
+    <Table size="small" rowKey="name" loading={loading} dataSource={groups} pagination={{pageSize: 20, showSizeChanger: true}}
+      locale={{emptyText: '当前没有消费者组'}} columns={[
+        {title: '消费者组', dataIndex: 'name', ellipsis: true},
+        {title: '状态', dataIndex: 'state', render: (value: string) => <Tag color={value === 'Stable' ? 'green' : value === 'Empty' ? undefined : 'orange'}>{value || '—'}</Tag>},
+        {title: '协议类型', dataIndex: 'protocolType', render: (value: string) => value || '—'},
+        {title: '协议', dataIndex: 'protocol', render: (value: string) => value || '—'},
+        {title: '成员数', dataIndex: 'members'},
+        {title: '操作', render: (_, group: KafkaConsumerGroup) => editable ? <Popconfirm
+          title="删除消费者组？" description={`将删除 ${group.name}，并清除其已提交的 Offset。`}
+          okText="删除" cancelText="取消" okButtonProps={{danger: true}}
+          onConfirm={() => void remove(group.name)}>
+          <Button size="small" danger>删除</Button>
+        </Popconfirm> : '—'},
+      ]}/>
   </Space>;
 }
 
@@ -427,6 +482,7 @@ export default function KafkaPanel({profileId, revision, readOnly, initial}: {
           ]}/> : !detailBusy && !detailError && <Empty description="暂无 Topic 详情"/>}
         </>}
       </Space>},
+      {key: 'groups', label: '消费者组', children: <ConsumerGroups target={target} editable={!readOnly}/>},
     ]}/>
     {broker && <Drawer
       open

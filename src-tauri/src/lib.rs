@@ -111,6 +111,8 @@ pub fn run() {
             kafka::kafka_broker,
             kafka::kafka_topic,
             kafka::kafka_messages,
+            kafka::kafka_groups,
+            kafka::kafka_delete_group,
             kafka::kafka_mutate_topic,
             connections::profiles_save,
             connections::profiles_remove,
