@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
-import {Alert, Button, Card, Descriptions, Divider, Drawer, Empty, Form, Input, InputNumber, Modal, Select, Space, Statistic, Table, Tabs, Tag, Typography} from 'antd';
+import {Alert, Button, Card, Collapse, Descriptions, Drawer, Empty, Form, Input, InputNumber, Modal, Select, Space, Statistic, Table, Tabs, Tag, Typography} from 'antd';
 import type {KafkaBrokerDetails, KafkaCluster, KafkaDetails, KafkaMutation, KafkaPage, KafkaPreview, KafkaTopic} from './kafka-model';
 
 type Target = {id: string; revision: number};
@@ -9,6 +9,41 @@ type Config = KafkaDetails['configs'][number];
 type Broker = KafkaCluster['brokers'][number];
 type Operation = {kind: 'create'} | {kind: 'expand' | 'delete'; topic: KafkaTopic}
   | {kind: 'configure' | 'reset'; topic: KafkaTopic; config: Config};
+
+type BrokerConfig = KafkaBrokerDetails['configs'][number];
+
+function brokerConfigGroup(name: string) {
+  const value = name.toLowerCase();
+  if (value.includes('listener') || value.includes('advertised') || value.includes('network')) return '监听与网络';
+  if (value.includes('replica') || value.includes('isr') || value.includes('election') || value.includes('offsets')) return '副本与一致性';
+  if (value.includes('log.') || value.includes('segment') || value.includes('retention') || value.includes('checkpoint')) return '日志与存储';
+  if (value.includes('thread') || value.includes('queue') || value.includes('socket') || value.includes('fetch') || value.includes('request')) return '性能与线程';
+  if (value.includes('ssl') || value.includes('sasl') || value.includes('security') || value.includes('authoriz')) return '安全';
+  return '通用配置';
+}
+
+function BrokerConfigPanel({configs}: {configs: BrokerConfig[]}) {
+  const groups = new Map<string, BrokerConfig[]>();
+  for (const config of configs) (groups.get(brokerConfigGroup(config.name)) ?? (groups.set(brokerConfigGroup(config.name), []), groups.get(brokerConfigGroup(config.name))!)).push(config);
+  return <Collapse size="small" items={[...groups.entries()].map(([title, items]) => ({
+    key: title,
+    label: <Space><span>{title}</span><Tag>{items.length}</Tag></Space>,
+    children: <Space orientation="vertical" size={6} style={{width: '100%'}}>
+      {items.map(config => <Card key={config.name} size="small" styles={{body: {padding: '8px 10px'}}}>
+        <Space orientation="vertical" size={4} style={{width: '100%'}}>
+          <Space wrap size={6}>
+            <Typography.Text code>{config.name}</Typography.Text>
+            <Tag>{config.source}</Tag>
+            {config.readOnly && <Tag color="default">只读</Tag>}
+          </Space>
+          <Typography.Text copyable={config.value === null ? false : {text: config.value}} style={{wordBreak: 'break-all'}}>
+            {config.sensitive ? '敏感值已隐藏' : config.value ?? '—'}
+          </Typography.Text>
+        </Space>
+      </Card>)}
+    </Space>,
+  }))} />;
+}
 
 function dataPreview(value: KafkaPreview | null) {
   if (!value) return <Typography.Text type="secondary">null</Typography.Text>;
@@ -328,6 +363,10 @@ export default function KafkaPanel({profileId, revision, readOnly, initial}: {
       open
       title={<Space><span>Broker {broker.id}</span><Tag color={brokerDetails?.controller ? 'blue' : undefined}>{brokerDetails?.controller ? 'Controller' : 'Broker'}</Tag></Space>}
       width={820}
+      styles={{
+        mask: {top: 'var(--opspier-titlebar-height)', height: 'calc(100% - var(--opspier-titlebar-height))'},
+        wrapper: {top: 'var(--opspier-titlebar-height)', height: 'calc(100% - var(--opspier-titlebar-height))'},
+      }}
       onClose={() => setBroker(null)}
     >
       <Space orientation="vertical" size="middle" style={{width: '100%'}}>
@@ -352,13 +391,8 @@ export default function KafkaPanel({profileId, revision, readOnly, initial}: {
         {brokerDetailError && <Alert title={brokerDetailError} type="error" showIcon/>}
         {brokerDetails?.configError && <Alert title={brokerDetails.configError} type="warning" showIcon/>}
         {brokerDetails && <>
-          <Divider plain>Broker 配置</Divider>
-          <Table bordered size="small" rowKey="name" dataSource={brokerDetails.configs} pagination={false} scroll={{y: 420}} columns={[
-            {title: '配置项', dataIndex: 'name', width: 230},
-            {title: '值', render: (_, config) => config.sensitive ? '敏感值已隐藏' : config.value ?? '—'},
-            {title: '来源', dataIndex: 'source', width: 150},
-            {title: '只读', width: 70, render: (_, config) => config.readOnly ? '是' : '否'},
-          ]}/>
+          <Typography.Title level={5} style={{margin: '4px 0 0'}}>Broker 配置</Typography.Title>
+          <BrokerConfigPanel configs={brokerDetails.configs}/>
         </>}
       </Space>
     </Drawer>}
