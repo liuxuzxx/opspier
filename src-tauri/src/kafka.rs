@@ -918,6 +918,156 @@ pub async fn kafka_delete_group(
     delete_consumer_group(config, group).await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AclEntry {
+    resource_type: String,
+    name: Option<String>,
+    pattern_type: String,
+    principal: Option<String>,
+    host: Option<String>,
+    operation: String,
+    permission_type: String,
+}
+
+fn acl_cstr(value: *const std::os::raw::c_char) -> Option<String> {
+    if value.is_null() {
+        return None;
+    }
+    unsafe {
+        std::ffi::CStr::from_ptr(value)
+            .to_str()
+            .ok()
+            .map(str::to_owned)
+    }
+}
+
+fn describe_acls(config: ClientConfig) -> Result<Vec<AclEntry>, String> {
+    use rdkafka::bindings::{
+        rd_kafka_AclBinding_destroy, rd_kafka_AclBinding_host, rd_kafka_AclBinding_name,
+        rd_kafka_AclBinding_operation, rd_kafka_AclBinding_permission_type,
+        rd_kafka_AclBinding_principal, rd_kafka_AclBinding_resource_pattern_type,
+        rd_kafka_AclBinding_restype, rd_kafka_AclBindingFilter_new, rd_kafka_AclOperation_name,
+        rd_kafka_AclOperation_t::RD_KAFKA_ACL_OPERATION_ANY, rd_kafka_AclPermissionType_name,
+        rd_kafka_AclPermissionType_t::RD_KAFKA_ACL_PERMISSION_TYPE_ANY,
+        rd_kafka_AdminOptions_destroy, rd_kafka_AdminOptions_new,
+        rd_kafka_AdminOptions_set_request_timeout, rd_kafka_AdminOptions_t, rd_kafka_DescribeAcls,
+        rd_kafka_DescribeAcls_result_acls, rd_kafka_ResourcePatternType_name,
+        rd_kafka_ResourcePatternType_t::RD_KAFKA_RESOURCE_PATTERN_ANY, rd_kafka_ResourceType_name,
+        rd_kafka_ResourceType_t::RD_KAFKA_RESOURCE_ANY,
+        rd_kafka_admin_op_t::RD_KAFKA_ADMIN_OP_DESCRIBEACLS, rd_kafka_event_DescribeAcls_result,
+        rd_kafka_event_destroy, rd_kafka_event_error, rd_kafka_queue_destroy, rd_kafka_queue_new,
+        rd_kafka_queue_poll, rd_kafka_resp_err_t::RD_KAFKA_RESP_ERR_NO_ERROR,
+    };
+    let admin: Admin = config.create().map_err(client_error)?;
+    let client = admin.inner().native_ptr();
+    unsafe {
+        let mut error_buffer = vec![0_i8; 256];
+        let filter = rd_kafka_AclBindingFilter_new(
+            RD_KAFKA_RESOURCE_ANY,
+            std::ptr::null(),
+            RD_KAFKA_RESOURCE_PATTERN_ANY,
+            std::ptr::null(),
+            std::ptr::null(),
+            RD_KAFKA_ACL_OPERATION_ANY,
+            RD_KAFKA_ACL_PERMISSION_TYPE_ANY,
+            error_buffer.as_mut_ptr(),
+            error_buffer.len(),
+        );
+        if filter.is_null() {
+            return Err("无法创建 Kafka ACL 查询条件".into());
+        }
+        let options = rd_kafka_AdminOptions_new(client, RD_KAFKA_ADMIN_OP_DESCRIBEACLS);
+        let queue = rd_kafka_queue_new(client);
+        let valid = !options.is_null()
+            && !queue.is_null()
+            && rd_kafka_AdminOptions_set_request_timeout(
+                options,
+                TIMEOUT.as_millis() as i32,
+                error_buffer.as_mut_ptr(),
+                error_buffer.len(),
+            ) == RD_KAFKA_RESP_ERR_NO_ERROR;
+        if !valid {
+            if !queue.is_null() {
+                rd_kafka_queue_destroy(queue);
+            }
+            if !options.is_null() {
+                rd_kafka_AdminOptions_destroy(options);
+            }
+            rd_kafka_AclBinding_destroy(filter);
+            return Err("无法创建 Kafka ACL 查询请求".into());
+        }
+        rd_kafka_DescribeAcls(
+            client,
+            filter,
+            options as *const rd_kafka_AdminOptions_t,
+            queue,
+        );
+        rd_kafka_AclBinding_destroy(filter);
+        rd_kafka_AdminOptions_destroy(options);
+        let event = rd_kafka_queue_poll(queue, TIMEOUT.as_millis() as i32 + 1000);
+        rd_kafka_queue_destroy(queue);
+        if event.is_null() {
+            return Err("Kafka ACL 查询超时".into());
+        }
+        let event_error = rd_kafka_event_error(event);
+        if event_error != RD_KAFKA_RESP_ERR_NO_ERROR {
+            rd_kafka_event_destroy(event);
+            return Err(format!("Kafka ACL 查询失败：{event_error:?}"));
+        }
+        let result = rd_kafka_event_DescribeAcls_result(event);
+        let mut count = 0;
+        let bindings = rd_kafka_DescribeAcls_result_acls(result, &mut count);
+        let mut output = Vec::with_capacity(count);
+        for index in 0..count {
+            let acl = *bindings.add(index);
+            if acl.is_null() {
+                continue;
+            }
+            output.push(AclEntry {
+                resource_type: acl_cstr(rd_kafka_ResourceType_name(rd_kafka_AclBinding_restype(
+                    acl,
+                )))
+                .unwrap_or_default(),
+                name: acl_cstr(rd_kafka_AclBinding_name(acl)),
+                pattern_type: acl_cstr(rd_kafka_ResourcePatternType_name(
+                    rd_kafka_AclBinding_resource_pattern_type(acl),
+                ))
+                .unwrap_or_default(),
+                principal: acl_cstr(rd_kafka_AclBinding_principal(acl)),
+                host: acl_cstr(rd_kafka_AclBinding_host(acl)),
+                operation: acl_cstr(rd_kafka_AclOperation_name(rd_kafka_AclBinding_operation(
+                    acl,
+                )))
+                .unwrap_or_default(),
+                permission_type: acl_cstr(rd_kafka_AclPermissionType_name(
+                    rd_kafka_AclBinding_permission_type(acl),
+                ))
+                .unwrap_or_default(),
+            });
+        }
+        rd_kafka_event_destroy(event);
+        output.sort_unstable_by(|left, right| {
+            left.name
+                .cmp(&right.name)
+                .then(left.principal.cmp(&right.principal))
+        });
+        Ok(output)
+    }
+}
+
+#[tauri::command]
+pub async fn kafka_acls(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+) -> Result<Vec<AclEntry>, String> {
+    let config = connect(&state, id, revision, false).await?;
+    tauri::async_runtime::spawn_blocking(move || describe_acls(config))
+        .await
+        .map_err(|_| "Kafka ACL 读取任务已停止")?
+}
+
 async fn http_context(
     state: &Connections,
     id: String,

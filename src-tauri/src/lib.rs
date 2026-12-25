@@ -117,6 +117,7 @@ pub fn run() {
             kafka::kafka_schema_get,
             kafka::kafka_schema_register,
             kafka::kafka_schema_delete,
+            kafka::kafka_acls,
             kafka::kafka_connectors,
             kafka::kafka_connector_detail,
             kafka::kafka_connector_config,

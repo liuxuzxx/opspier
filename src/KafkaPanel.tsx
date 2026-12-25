@@ -237,6 +237,32 @@ function MessageBrowser({target, topic, partitions, editable}: {target: Target; 
   </Space>;
 }
 
+type AclRow = {resourceType: string; name: string | null; patternType: string; principal: string | null; host: string | null; operation: string; permissionType: string};
+
+function AclPanel({target}: {target: Target}) {
+  const [rows, setRows] = useState<AclRow[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  async function refresh() {
+    setLoading(true);
+    setError('');
+    try { setRows(await invoke<AclRow[]>('kafka_acls', target)); }
+    catch (reason) { setError(String(reason)); setRows([]); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => { void refresh(); }, [target.id, target.revision]);
+  return <Space orientation="vertical" style={{width: '100%'}}>
+    <Space wrap><Button loading={loading} onClick={() => void refresh()}>刷新 ACL</Button><Typography.Text type="secondary">ACL 查询需要 Kafka 集群开启授权管理</Typography.Text></Space>
+    {error && <Alert title={error} type="warning" showIcon/>}
+    <Table size="small" rowKey={(_, index) => String(index)} loading={loading} dataSource={rows} pagination={{pageSize: 20, showSizeChanger: true}}
+      locale={{emptyText: '没有可见的 ACL'}} columns={[
+        {title: '资源类型', dataIndex: 'resourceType'}, {title: '资源名称', dataIndex: 'name', render: (value: string | null) => value ?? '*'},
+        {title: '匹配方式', dataIndex: 'patternType'}, {title: '主体', dataIndex: 'principal', render: (value: string | null) => value ?? '*'},
+        {title: '来源主机', dataIndex: 'host', render: (value: string | null) => value ?? '*'}, {title: '操作', dataIndex: 'operation'}, {title: '权限', dataIndex: 'permissionType'},
+      ]}/>
+  </Space>;
+}
+
 function ConnectPanel({target, editable}: {target: Target; editable: boolean}) {
   const {message} = AntApp.useApp();
   const [connectors, setConnectors] = useState<string[]>([]);
@@ -734,6 +760,7 @@ export default function KafkaPanel({profileId, revision, readOnly, initial}: {
       {key: 'groups', label: '消费者组', children: <ConsumerGroups target={target} editable={!readOnly}/>},
       {key: 'schemas', label: 'Schema Registry', children: <SchemaRegistryPanel target={target} editable={!readOnly}/>},
       {key: 'connect', label: 'Kafka Connect', children: <ConnectPanel target={target} editable={!readOnly}/>},
+      {key: 'acls', label: 'ACL', children: <AclPanel target={target}/>},
     ]}/>
     {broker && <Drawer
       open
