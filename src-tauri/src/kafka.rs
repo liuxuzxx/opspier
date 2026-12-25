@@ -570,6 +570,14 @@ pub struct MessageRequest {
     partition: i32,
     offset: Option<String>,
     limit: usize,
+    #[serde(default)]
+    key_contains: Option<String>,
+    #[serde(default)]
+    value_contains: Option<String>,
+    #[serde(default)]
+    timestamp_from: Option<i64>,
+    #[serde(default)]
+    timestamp_to: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -628,6 +636,21 @@ fn messages(mut config: ClientConfig, request: MessageRequest) -> Result<Message
     if request.partition < 0 || !(1..=100).contains(&request.limit) {
         return Err("分区非负，每次读取 1–100 条消息".into());
     }
+    if request
+        .key_contains
+        .as_ref()
+        .is_some_and(|value| value.len() > 4096)
+        || request
+            .value_contains
+            .as_ref()
+            .is_some_and(|value| value.len() > 4096)
+        || request
+            .timestamp_from
+            .zip(request.timestamp_to)
+            .is_some_and(|(from, to)| from > to)
+    {
+        return Err("消息过滤条件无效".into());
+    }
     let requested = request
         .offset
         .map(|offset| {
@@ -684,6 +707,28 @@ fn messages(mut config: ClientConfig, request: MessageRequest) -> Result<Message
         match consumer.poll(remaining) {
             Some(Ok(message)) if message.offset() < high => {
                 cursor = message.offset() + 1;
+                let timestamp_ms = message.timestamp().to_millis();
+                if request
+                    .timestamp_from
+                    .is_some_and(|from| timestamp_ms.is_none_or(|value| value < from))
+                    || request
+                        .timestamp_to
+                        .is_some_and(|to| timestamp_ms.is_none_or(|value| value > to))
+                {
+                    continue;
+                }
+                let key = message.key().map(preview);
+                let value = message.payload().map(preview);
+                if request.key_contains.as_ref().is_some_and(|filter| {
+                    !key.as_ref()
+                        .is_some_and(|value| value.text.contains(filter))
+                }) || request.value_contains.as_ref().is_some_and(|filter| {
+                    !value
+                        .as_ref()
+                        .is_some_and(|value| value.text.contains(filter))
+                }) {
+                    continue;
+                }
                 let mut headers = Vec::new();
                 let mut omitted_headers = 0;
                 if let Some(source) = message.headers() {
@@ -697,9 +742,9 @@ fn messages(mut config: ClientConfig, request: MessageRequest) -> Result<Message
                 }
                 page.records.push(Record {
                     offset: message.offset().to_string(),
-                    timestamp_ms: message.timestamp().to_millis(),
-                    key: message.key().map(preview),
-                    value: message.payload().map(preview),
+                    timestamp_ms,
+                    key,
+                    value,
                     headers,
                     omitted_headers,
                 });
@@ -1732,6 +1777,10 @@ mod tests {
                 partition: 0,
                 offset: Some("0".into()),
                 limit: 1,
+                key_contains: None,
+                value_contains: None,
+                timestamp_from: None,
+                timestamp_to: None,
             },
         )
         .unwrap();
@@ -1746,6 +1795,10 @@ mod tests {
                 partition: 0,
                 offset: None,
                 limit: 1,
+                key_contains: None,
+                value_contains: None,
+                timestamp_from: None,
+                timestamp_to: None,
             },
         )
         .unwrap();

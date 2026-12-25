@@ -130,6 +130,8 @@ function MessageBrowser({target, topic, partitions, editable}: {target: Target; 
   const {message} = AntApp.useApp();
   const [partition, setPartition] = useState(partitions[0]?.id);
   const [offset, setOffset] = useState('');
+  const [keyFilter, setKeyFilter] = useState('');
+  const [valueFilter, setValueFilter] = useState('');
   const [limit, setLimit] = useState(20);
   const [page, setPage] = useState<KafkaPage | null>(null);
   const [busy, setBusy] = useState(false);
@@ -149,7 +151,7 @@ function MessageBrowser({target, topic, partitions, editable}: {target: Target; 
     setPage(null);
     try {
       setPage(await invoke<KafkaPage>('kafka_messages', {
-        ...target, request: {topic, partition, offset: start || null, limit},
+        ...target, request: {topic, partition, offset: start || null, limit, keyContains: keyFilter || null, valueContains: valueFilter || null, timestampFrom: null, timestampTo: null},
       }));
     } catch (error) {
       setError(String(error));
@@ -191,6 +193,10 @@ function MessageBrowser({target, topic, partitions, editable}: {target: Target; 
         onChange={id => {setPartition(id); setPage(null); setError('');}}/>
       <Input aria-label="起始 Offset" placeholder="起始 Offset（可选）" value={offset} disabled={busy}
         onChange={event => setOffset(event.target.value.trim())} onPressEnter={() => void read(offset)}/>
+      <Input aria-label="Key 过滤" placeholder="Key 包含文本" value={keyFilter} disabled={busy}
+        onChange={event => setKeyFilter(event.target.value)} onPressEnter={() => void read(offset)}/>
+      <Input aria-label="Value 过滤" placeholder="Value 包含文本" value={valueFilter} disabled={busy}
+        onChange={event => setValueFilter(event.target.value)} onPressEnter={() => void read(offset)}/>
       <InputNumber aria-label="读取条数" min={1} max={100} precision={0} value={limit} disabled={busy}
         onChange={value => setLimit(value ?? 20)}/>
       <Button type="primary" loading={busy} disabled={partition === undefined} onClick={() => void read(offset)}>读取消息</Button>
