@@ -61,12 +61,7 @@ type KafkaRecord = KafkaPage['records'][number];
 
 async function copyKafkaText(value: string) {
   if (!value) throw new Error('没有可复制的内容');
-  try {
-    await writeText(value);
-  } catch {
-    if (!navigator.clipboard?.writeText) throw new Error('剪贴板不可用，请选中文本手动复制');
-    await navigator.clipboard.writeText(value);
-  }
+  await writeText(value);
 }
 
 function downloadKafkaText(value: string, name: string) {
