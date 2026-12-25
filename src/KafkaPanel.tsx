@@ -138,6 +138,15 @@ function MessageBrowser({target, topic, partitions}: {target: Target; topic: str
     }
   }
 
+  function downloadMessage(record: KafkaRecord) {
+    try {
+      downloadKafkaText(messageContent(record), `${topic}-${partition}-${record.offset}.json`);
+      void message.success('整条消息下载已开始');
+    } catch (error) {
+      void message.error(String(error));
+    }
+  }
+
   useEffect(() => {
     setOffset('');
     setPage(null);
@@ -169,7 +178,7 @@ function MessageBrowser({target, topic, partitions}: {target: Target; topic: str
         expandable={{expandedRowRender: record => <Space orientation="vertical" size="small" style={{width: '100%'}}>
           <Space wrap>
             <Button size="small" icon={<CopyOutlined/>} onClick={() => void copy(messageContent(record), '整条消息')}>复制整条消息</Button>
-            <Button size="small" icon={<DownloadOutlined/>} onClick={() => downloadKafkaText(messageContent(record), `${topic}-${partition}-${record.offset}.json`)}>下载整条消息</Button>
+            <Button size="small" icon={<DownloadOutlined/>} onClick={() => downloadMessage(record)}>下载整条消息</Button>
           </Space>
           <MessagePayload label="Key" value={record.key} onCopy={copy}/>
           <MessagePayload label="Value" value={record.value} onCopy={copy}/>
