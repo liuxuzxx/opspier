@@ -239,6 +239,57 @@ function MessageBrowser({target, topic, partitions, editable}: {target: Target; 
 
 type AclRow = {resourceType: string; name: string | null; patternType: string; principal: string | null; host: string | null; operation: string; permissionType: string};
 
+type ScramRow = {user: string; mechanisms: string[]; iterations: number[]};
+type ScramForm = {user: string; mechanism: string; password?: string; iterations: number};
+
+function ScramPanel({target, editable}: {target: Target; editable: boolean}) {
+  const {message} = AntApp.useApp();
+  const [rows, setRows] = useState<ScramRow[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [open, setOpen] = useState(false);
+  const [form] = Form.useForm<ScramForm>();
+  async function refresh() {
+    setLoading(true); setError('');
+    try { setRows(await invoke<ScramRow[]>('kafka_scram_users', target)); }
+    catch (reason) { setError(String(reason)); setRows([]); }
+    finally { setLoading(false); }
+  }
+  async function save() {
+    try {
+      const value = await form.validateFields();
+      await invoke('kafka_scram_user', {...target, request: {...value, delete: false}});
+      setOpen(false); void message.success('SCRAM 用户已保存'); await refresh();
+    } catch (reason) {
+      if (!(reason && typeof reason === 'object' && 'errorFields' in reason)) void message.error(String(reason));
+    }
+  }
+  async function remove(row: ScramRow) {
+    try {
+      await invoke('kafka_scram_user', {...target, request: {user: row.user, mechanism: row.mechanisms[0], delete: true}});
+      void message.success('SCRAM 凭据已删除'); await refresh();
+    } catch (reason) { void message.error(String(reason)); }
+  }
+  useEffect(() => { void refresh(); }, [target.id, target.revision]);
+  return <Space orientation="vertical" style={{width: '100%'}}>
+    <Space wrap><Button loading={loading} onClick={() => void refresh()}>刷新 SCRAM 用户</Button>{editable && <Button type="primary" onClick={() => {form.resetFields(); setOpen(true);}}>新增或更新用户</Button>}</Space>
+    {error && <Alert title={error} type="warning" showIcon/>}
+    <Table size="small" rowKey="user" loading={loading} dataSource={rows} pagination={{pageSize: 20}} locale={{emptyText: '没有可见的 SCRAM 用户'}} columns={[
+      {title: '用户名', dataIndex: 'user'}, {title: '机制', dataIndex: 'mechanisms', render: (value: string[]) => value.join(', ')},
+      {title: 'Iterations', dataIndex: 'iterations', render: (value: number[]) => value.join(', ')},
+      {title: '操作', render: (_, row: ScramRow) => editable ? <Popconfirm title="删除 SCRAM 凭据？" okText="删除" cancelText="取消" okButtonProps={{danger: true}} onConfirm={() => void remove(row)}><Button danger size="small">删除</Button></Popconfirm> : '—'},
+    ]}/>
+    <Modal open={open} title="新增或更新 SCRAM 用户" onCancel={() => setOpen(false)} onOk={() => void save()} okText="保存" cancelText="取消">
+      <Form form={form} layout="vertical" initialValues={{mechanism: 'SCRAM-SHA-256', iterations: 4096}}>
+        <Form.Item name="user" label="用户名" rules={[{required: true, max: 256}]}><Input/></Form.Item>
+        <Form.Item name="mechanism" label="机制"><Select options={['SCRAM-SHA-256', 'SCRAM-SHA-512'].map(value => ({value, label: value}))}/></Form.Item>
+        <Form.Item name="password" label="密码" rules={[{required: true, max: 4096}]}><Input.Password autoComplete="new-password"/></Form.Item>
+        <Form.Item name="iterations" label="Iterations" rules={[{required: true, type: 'integer', min: 4096, max: 1000000}]}><InputNumber min={4096} max={1000000} precision={0}/></Form.Item>
+      </Form>
+    </Modal>
+  </Space>;
+}
+
 function AclPanel({target}: {target: Target}) {
   const [rows, setRows] = useState<AclRow[]>([]);
   const [loading, setLoading] = useState(false);
@@ -761,6 +812,7 @@ export default function KafkaPanel({profileId, revision, readOnly, initial}: {
       {key: 'schemas', label: 'Schema Registry', children: <SchemaRegistryPanel target={target} editable={!readOnly}/>},
       {key: 'connect', label: 'Kafka Connect', children: <ConnectPanel target={target} editable={!readOnly}/>},
       {key: 'acls', label: 'ACL', children: <AclPanel target={target}/>},
+      {key: 'scram', label: 'SASL/SCRAM', children: <ScramPanel target={target} editable={!readOnly}/>},
     ]}/>
     {broker && <Drawer
       open

@@ -1068,6 +1068,289 @@ pub async fn kafka_acls(
         .map_err(|_| "Kafka ACL 读取任务已停止")?
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScramUser {
+    user: String,
+    mechanisms: Vec<String>,
+    iterations: Vec<i32>,
+}
+
+fn scram_mechanism_name(mechanism: rdkafka::bindings::rd_kafka_ScramMechanism_t) -> &'static str {
+    match mechanism {
+        rdkafka::bindings::rd_kafka_ScramMechanism_t::RD_KAFKA_SCRAM_MECHANISM_SHA_256 => {
+            "SCRAM-SHA-256"
+        }
+        rdkafka::bindings::rd_kafka_ScramMechanism_t::RD_KAFKA_SCRAM_MECHANISM_SHA_512 => {
+            "SCRAM-SHA-512"
+        }
+        _ => "UNKNOWN",
+    }
+}
+
+fn scram_mechanism(value: &str) -> Option<rdkafka::bindings::rd_kafka_ScramMechanism_t> {
+    match value {
+        "SCRAM-SHA-256" => {
+            Some(rdkafka::bindings::rd_kafka_ScramMechanism_t::RD_KAFKA_SCRAM_MECHANISM_SHA_256)
+        }
+        "SCRAM-SHA-512" => {
+            Some(rdkafka::bindings::rd_kafka_ScramMechanism_t::RD_KAFKA_SCRAM_MECHANISM_SHA_512)
+        }
+        _ => None,
+    }
+}
+
+fn scram_users(config: ClientConfig) -> Result<Vec<ScramUser>, String> {
+    use rdkafka::bindings::{
+        rd_kafka_AdminOptions_destroy, rd_kafka_AdminOptions_new,
+        rd_kafka_AdminOptions_set_request_timeout, rd_kafka_DescribeUserScramCredentials,
+        rd_kafka_DescribeUserScramCredentials_result_descriptions,
+        rd_kafka_UserScramCredentialsDescription_scramcredentialinfo,
+        rd_kafka_UserScramCredentialsDescription_scramcredentialinfo_count,
+        rd_kafka_UserScramCredentialsDescription_user,
+        rd_kafka_admin_op_t::RD_KAFKA_ADMIN_OP_DESCRIBEUSERSCRAMCREDENTIALS,
+        rd_kafka_event_DescribeUserScramCredentials_result, rd_kafka_event_destroy,
+        rd_kafka_event_error, rd_kafka_queue_destroy, rd_kafka_queue_new, rd_kafka_queue_poll,
+        rd_kafka_resp_err_t::RD_KAFKA_RESP_ERR_NO_ERROR,
+    };
+    let admin: Admin = config.create().map_err(client_error)?;
+    let client = admin.inner().native_ptr();
+    unsafe {
+        let mut error_buffer = vec![0_i8; 256];
+        let options =
+            rd_kafka_AdminOptions_new(client, RD_KAFKA_ADMIN_OP_DESCRIBEUSERSCRAMCREDENTIALS);
+        let queue = rd_kafka_queue_new(client);
+        if options.is_null()
+            || queue.is_null()
+            || rd_kafka_AdminOptions_set_request_timeout(
+                options,
+                TIMEOUT.as_millis() as i32,
+                error_buffer.as_mut_ptr(),
+                error_buffer.len(),
+            ) != RD_KAFKA_RESP_ERR_NO_ERROR
+        {
+            if !queue.is_null() {
+                rd_kafka_queue_destroy(queue);
+            }
+            if !options.is_null() {
+                rd_kafka_AdminOptions_destroy(options);
+            }
+            return Err("无法创建 SCRAM 用户查询请求".into());
+        }
+        rd_kafka_DescribeUserScramCredentials(client, std::ptr::null_mut(), 0, options, queue);
+        rd_kafka_AdminOptions_destroy(options);
+        let event = rd_kafka_queue_poll(queue, TIMEOUT.as_millis() as i32 + 1000);
+        rd_kafka_queue_destroy(queue);
+        if event.is_null() {
+            return Err("SCRAM 用户查询超时".into());
+        }
+        let event_error = rd_kafka_event_error(event);
+        if event_error != RD_KAFKA_RESP_ERR_NO_ERROR {
+            rd_kafka_event_destroy(event);
+            return Err(format!("SCRAM 用户查询失败：{event_error:?}"));
+        }
+        let result = rd_kafka_event_DescribeUserScramCredentials_result(event);
+        let mut count = 0;
+        let descriptions =
+            rd_kafka_DescribeUserScramCredentials_result_descriptions(result, &mut count);
+        let mut users = Vec::with_capacity(count);
+        for index in 0..count {
+            let description = *descriptions.add(index);
+            if description.is_null() {
+                continue;
+            }
+            let Some(user) = acl_cstr(rd_kafka_UserScramCredentialsDescription_user(description))
+            else {
+                continue;
+            };
+            let credential_count =
+                rd_kafka_UserScramCredentialsDescription_scramcredentialinfo_count(description);
+            let mut mechanisms = Vec::with_capacity(credential_count);
+            let mut iterations = Vec::with_capacity(credential_count);
+            for credential_index in 0..credential_count {
+                let credential = rd_kafka_UserScramCredentialsDescription_scramcredentialinfo(
+                    description,
+                    credential_index,
+                );
+                if credential.is_null() {
+                    continue;
+                }
+                mechanisms.push(
+                    scram_mechanism_name(
+                        rdkafka::bindings::rd_kafka_ScramCredentialInfo_mechanism(credential),
+                    )
+                    .to_owned(),
+                );
+                iterations.push(rdkafka::bindings::rd_kafka_ScramCredentialInfo_iterations(
+                    credential,
+                ));
+            }
+            users.push(ScramUser {
+                user,
+                mechanisms,
+                iterations,
+            });
+        }
+        rd_kafka_event_destroy(event);
+        users.sort_unstable_by(|left, right| left.user.cmp(&right.user));
+        Ok(users)
+    }
+}
+
+#[tauri::command]
+pub async fn kafka_scram_users(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+) -> Result<Vec<ScramUser>, String> {
+    let config = connect(&state, id, revision, false).await?;
+    tauri::async_runtime::spawn_blocking(move || scram_users(config))
+        .await
+        .map_err(|_| "SCRAM 用户读取任务已停止")?
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScramUserRequest {
+    user: String,
+    mechanism: String,
+    password: Option<String>,
+    iterations: Option<i32>,
+    delete: bool,
+}
+
+fn alter_scram_user(config: ClientConfig, request: ScramUserRequest) -> Result<(), String> {
+    use rdkafka::bindings::{
+        rd_kafka_AdminOptions_destroy, rd_kafka_AdminOptions_new,
+        rd_kafka_AdminOptions_set_request_timeout, rd_kafka_AlterUserScramCredentials,
+        rd_kafka_AlterUserScramCredentials_result_response_error,
+        rd_kafka_AlterUserScramCredentials_result_responses,
+        rd_kafka_UserScramCredentialAlteration_destroy_array,
+        rd_kafka_UserScramCredentialDeletion_new, rd_kafka_UserScramCredentialUpsertion_new,
+        rd_kafka_admin_op_t::RD_KAFKA_ADMIN_OP_ALTERUSERSCRAMCREDENTIALS,
+        rd_kafka_event_AlterUserScramCredentials_result, rd_kafka_event_destroy,
+        rd_kafka_event_error, rd_kafka_queue_destroy, rd_kafka_queue_new, rd_kafka_queue_poll,
+        rd_kafka_resp_err_t::RD_KAFKA_RESP_ERR_NO_ERROR,
+    };
+    if request.user.is_empty()
+        || request.user.len() > 256
+        || request.user.chars().any(char::is_control)
+    {
+        return Err("SCRAM 用户名无效".into());
+    }
+    let mechanism = scram_mechanism(&request.mechanism).ok_or("SCRAM 机制无效")?;
+    if !request.delete
+        && request
+            .password
+            .as_ref()
+            .is_none_or(|value| value.is_empty() || value.len() > 4096)
+    {
+        return Err("SCRAM 密码无效".into());
+    }
+    let user = std::ffi::CString::new(request.user).map_err(|_| "SCRAM 用户名无效")?;
+    let password = request.password.unwrap_or_default().into_bytes();
+    let iterations = request.iterations.unwrap_or(4096);
+    if !(4096..=1_000_000).contains(&iterations) {
+        return Err("SCRAM iterations 必须在 4096–1000000 之间".into());
+    }
+    unsafe {
+        let alteration = if request.delete {
+            rd_kafka_UserScramCredentialDeletion_new(user.as_ptr(), mechanism)
+        } else {
+            rd_kafka_UserScramCredentialUpsertion_new(
+                user.as_ptr(),
+                mechanism,
+                iterations,
+                password.as_ptr(),
+                password.len(),
+                std::ptr::null(),
+                0,
+            )
+        };
+        if alteration.is_null() {
+            return Err("无法创建 SCRAM 用户变更".into());
+        }
+        let mut alterations = vec![alteration];
+        let admin: Admin = config.create().map_err(client_error)?;
+        let client = admin.inner().native_ptr();
+        let mut error_buffer = vec![0_i8; 256];
+        let options =
+            rd_kafka_AdminOptions_new(client, RD_KAFKA_ADMIN_OP_ALTERUSERSCRAMCREDENTIALS);
+        let queue = rd_kafka_queue_new(client);
+        if options.is_null()
+            || queue.is_null()
+            || rd_kafka_AdminOptions_set_request_timeout(
+                options,
+                TIMEOUT.as_millis() as i32,
+                error_buffer.as_mut_ptr(),
+                error_buffer.len(),
+            ) != RD_KAFKA_RESP_ERR_NO_ERROR
+        {
+            if !queue.is_null() {
+                rd_kafka_queue_destroy(queue);
+            }
+            if !options.is_null() {
+                rd_kafka_AdminOptions_destroy(options);
+            }
+            rd_kafka_UserScramCredentialAlteration_destroy_array(
+                alterations.as_mut_ptr(),
+                alterations.len(),
+            );
+            return Err("无法创建 SCRAM 用户变更请求".into());
+        }
+        rd_kafka_AlterUserScramCredentials(
+            client,
+            alterations.as_mut_ptr(),
+            alterations.len(),
+            options,
+            queue,
+        );
+        rd_kafka_AdminOptions_destroy(options);
+        rd_kafka_UserScramCredentialAlteration_destroy_array(
+            alterations.as_mut_ptr(),
+            alterations.len(),
+        );
+        let event = rd_kafka_queue_poll(queue, TIMEOUT.as_millis() as i32 + 1000);
+        rd_kafka_queue_destroy(queue);
+        if event.is_null() {
+            return Err("SCRAM 用户变更超时".into());
+        }
+        let event_error = rd_kafka_event_error(event);
+        if event_error != RD_KAFKA_RESP_ERR_NO_ERROR {
+            rd_kafka_event_destroy(event);
+            return Err(format!("SCRAM 用户变更失败：{event_error:?}"));
+        }
+        let result = rd_kafka_event_AlterUserScramCredentials_result(event);
+        let mut count = 0;
+        let responses = rd_kafka_AlterUserScramCredentials_result_responses(result, &mut count);
+        if count != 1 || responses.is_null() {
+            rd_kafka_event_destroy(event);
+            return Err("SCRAM 用户变更未返回结果".into());
+        }
+        let error = rd_kafka_AlterUserScramCredentials_result_response_error(*responses);
+        let output = if error.is_null() {
+            Ok(())
+        } else {
+            Err("Kafka 拒绝 SCRAM 用户变更".into())
+        };
+        rd_kafka_event_destroy(event);
+        output
+    }
+}
+
+#[tauri::command]
+pub async fn kafka_scram_user(
+    state: tauri::State<'_, Arc<Connections>>,
+    id: String,
+    revision: u64,
+    request: ScramUserRequest,
+) -> Result<(), String> {
+    let config = connect(&state, id, revision, true).await?;
+    tauri::async_runtime::spawn_blocking(move || alter_scram_user(config, request))
+        .await
+        .map_err(|_| "SCRAM 用户变更任务已停止")?
+}
+
 async fn http_context(
     state: &Connections,
     id: String,
