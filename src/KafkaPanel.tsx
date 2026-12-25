@@ -7,6 +7,22 @@ import {CopyOutlined, DownloadOutlined} from '@ant-design/icons';
 
 type Target = {id: string; revision: number};
 type MutationForm = {name: string; partitions: number; replication: number; configs?: string; confirmation?: string; configValue?: string};
+type TopicConfigEntry = {key: string; value: string};
+type TopicConfigOption = {key: string; label: string; options?: string[]};
+
+const topicConfigOptions: TopicConfigOption[] = [
+  {key: 'cleanup.policy', label: '清理策略', options: ['delete', 'compact', 'compact,delete']},
+  {key: 'compression.type', label: '压缩类型', options: ['producer', 'uncompressed', 'gzip', 'snappy', 'lz4', 'zstd']},
+  {key: 'message.timestamp.type', label: '时间戳类型', options: ['CreateTime', 'LogAppendTime']},
+  {key: 'unclean.leader.election.enable', label: '允许非 ISR Leader 选举', options: ['true', 'false']},
+  {key: 'retention.ms', label: '消息保留时间（毫秒）'},
+  {key: 'retention.bytes', label: '消息保留大小（字节）'},
+  {key: 'segment.ms', label: '日志段滚动时间（毫秒）'},
+  {key: 'segment.bytes', label: '日志段大小（字节）'},
+  {key: 'delete.retention.ms', label: '删除标记保留时间（毫秒）'},
+  {key: 'min.insync.replicas', label: '最小同步副本数'},
+  {key: 'max.message.bytes', label: '最大消息大小（字节）'},
+];
 type Config = KafkaDetails['configs'][number];
 type Broker = KafkaCluster['brokers'][number];
 type Operation = {kind: 'create'} | {kind: 'expand' | 'delete'; topic: KafkaTopic}
@@ -583,12 +599,25 @@ function TopicMutationDialog({operation, target, brokerCount, close, saved}: {
   const [form] = Form.useForm<MutationForm>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [configEntries, setConfigEntries] = useState<TopicConfigEntry[]>([]);
+  const [configKey, setConfigKey] = useState('');
+  const [configValue, setConfigValue] = useState('');
   const running = useRef(false);
   const existing = operation.kind === 'create' ? null : operation.topic;
   const title = operation.kind === 'create' ? '新建 Topic'
     : operation.kind === 'expand' ? '增加分区'
     : operation.kind === 'configure' ? '保存配置'
     : operation.kind === 'reset' ? '移除覆盖值' : '删除 Topic';
+
+  const selectedConfig = topicConfigOptions.find(option => option.key === configKey);
+
+  function addConfigEntry() {
+    const value = configValue.trim();
+    if (!configKey || !value) return;
+    setConfigEntries(entries => [...entries.filter(entry => entry.key !== configKey), {key: configKey, value}]);
+    setConfigKey('');
+    setConfigValue('');
+  }
 
   async function apply() {
     if (running.current) return;
@@ -605,7 +634,9 @@ function TopicMutationDialog({operation, target, brokerCount, close, saved}: {
           || Object.values(supplied).some(item => typeof item !== 'string')) {
           throw '配置须为 JSON 对象，每个值须为字符串。';
         }
-        mutation = {action: 'create', partitions: value.partitions, replication: value.replication, configs: supplied as Record<string, string>};
+        const configs = {...supplied as Record<string, string>};
+        for (const entry of configEntries) configs[entry.key] = entry.value;
+        mutation = {action: 'create', partitions: value.partitions, replication: value.replication, configs};
       } else if (operation.kind === 'expand') {
         mutation = {action: 'expand', partitions: value.partitions};
       } else if ('config' in operation) {
@@ -650,7 +681,27 @@ function TopicMutationDialog({operation, target, brokerCount, close, saved}: {
       {operation.kind === 'create' && <>
         <Form.Item name="replication" label="副本因子"
           rules={[{required: true, type: 'integer', min: 1, max: 100}]}><InputNumber min={1} max={100} precision={0}/></Form.Item>
-        <Form.Item name="configs" label="Topic 配置（可选）">
+        <Form.Item label="常用 Topic 配置（可选）">
+          <Space.Compact block>
+            <Select showSearch optionFilterProp="label" style={{width: '34%'}} placeholder="选择配置项" value={configKey || undefined}
+              options={topicConfigOptions.map(option => ({value: option.key, label: `${option.label} · ${option.key}`}))}
+              onChange={key => {setConfigKey(key); setConfigValue('');}}/>
+            {selectedConfig?.options ? <Select style={{width: '26%'}} placeholder="选择值" value={configValue || undefined}
+              options={selectedConfig.options.map(option => ({value: option, label: option}))} onChange={setConfigValue}/> :
+              <Input style={{width: '26%'}} placeholder="输入值" value={configValue} onChange={event => setConfigValue(event.target.value)}/>}
+            <Button onClick={addConfigEntry} disabled={!configKey || !configValue.trim()}>添加</Button>
+          </Space.Compact>
+          {configEntries.length > 0 && <Table size="small" rowKey="key" pagination={false} style={{marginTop: 8}} dataSource={configEntries}
+            columns={[{title: '配置项', dataIndex: 'key'}, {title: '值', dataIndex: 'value'}, {title: '操作', render: (_, entry: TopicConfigEntry) => <Button size="small" type="link" danger onClick={() => setConfigEntries(entries => entries.filter(item => item.key !== entry.key))}>移除</Button>}]}/>}
+        </Form.Item>
+        <Form.Item name="configs" label="高级 JSON 配置（可选）" rules={[{validator: (_, raw) => {
+          if (!raw?.trim()) return Promise.resolve();
+          try {
+            const parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.values(parsed).every(item => typeof item === 'string')
+              ? Promise.resolve() : Promise.reject(new Error('配置须为 JSON 对象，每个值须为字符串'));
+          } catch { return Promise.reject(new Error('JSON 格式无效')); }
+        }}]}>
           <Input.TextArea rows={3} placeholder={'{"retention.ms":"604800000"}'}/>
         </Form.Item>
       </>}
