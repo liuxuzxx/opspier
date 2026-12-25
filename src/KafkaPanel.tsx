@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {writeText} from '@tauri-apps/plugin-clipboard-manager';
-import {Alert, Button, Card, Collapse, Descriptions, Drawer, Empty, Form, Input, InputNumber, Modal, Select, Space, Statistic, Table, Tabs, Tag, Typography} from 'antd';
+import {Alert, App as AntApp, Button, Card, Collapse, Descriptions, Drawer, Empty, Form, Input, InputNumber, Modal, Select, Space, Statistic, Table, Tabs, Tag, Typography} from 'antd';
 import type {KafkaBrokerDetails, KafkaCluster, KafkaDetails, KafkaMutation, KafkaPage, KafkaPreview, KafkaTopic} from './kafka-model';
 import {CopyOutlined, DownloadOutlined} from '@ant-design/icons';
 
@@ -89,15 +89,16 @@ function messageContent(record: KafkaRecord) {
   }, null, 2);
 }
 
-function MessagePayload({label, value}: {label: string; value: KafkaPreview | null}) {
+function MessagePayload({label, value, onCopy}: {label: string; value: KafkaPreview | null; onCopy: (text: string, label: string) => void}) {
   const text = value?.text ?? '';
   return <Card size="small" title={<Space>{label}<Button size="small" type="text" icon={<CopyOutlined/>} disabled={!text}
-    aria-label={`复制${label}`} onClick={() => void copyKafkaText(text)}/></Space>}>
+    aria-label={`复制${label}`} onClick={() => onCopy(text, label)}/></Space>}>
     {dataPreview(value)}
   </Card>;
 }
 
 function MessageBrowser({target, topic, partitions}: {target: Target; topic: string; partitions: KafkaDetails['partitions']}) {
+  const {message} = AntApp.useApp();
   const [partition, setPartition] = useState(partitions[0]?.id);
   const [offset, setOffset] = useState('');
   const [limit, setLimit] = useState(20);
@@ -125,6 +126,15 @@ function MessageBrowser({target, topic, partitions}: {target: Target; topic: str
     } finally {
       running.current = false;
       setBusy(false);
+    }
+  }
+
+  async function copy(value: string, label: string) {
+    try {
+      await copyKafkaText(value);
+      void message.success(`${label}已复制`);
+    } catch (error) {
+      void message.error(String(error));
     }
   }
 
@@ -158,13 +168,13 @@ function MessageBrowser({target, topic, partitions}: {target: Target; topic: str
       <Table size="small" rowKey="offset" dataSource={page.records} pagination={{pageSize: 10}}
         expandable={{expandedRowRender: record => <Space orientation="vertical" size="small" style={{width: '100%'}}>
           <Space wrap>
-            <Button size="small" icon={<CopyOutlined/>} onClick={() => void copyKafkaText(messageContent(record))}>复制整条消息</Button>
+            <Button size="small" icon={<CopyOutlined/>} onClick={() => void copy(messageContent(record), '整条消息')}>复制整条消息</Button>
             <Button size="small" icon={<DownloadOutlined/>} onClick={() => downloadKafkaText(messageContent(record), `${topic}-${partition}-${record.offset}.json`)}>下载整条消息</Button>
           </Space>
-          <MessagePayload label="Key" value={record.key}/>
-          <MessagePayload label="Value" value={record.value}/>
+          <MessagePayload label="Key" value={record.key} onCopy={copy}/>
+          <MessagePayload label="Value" value={record.value} onCopy={copy}/>
           {record.headers.length > 0 && <Card size="small" title="Headers">
-            <Descriptions size="small" column={1} items={record.headers.map(([name, value], index) => ({key: `header-${index}`, label: name, children: <Space align="start"><span style={{flex: 1, minWidth: 0}}>{dataPreview(value)}</span><Button size="small" type="text" icon={<CopyOutlined/>} disabled={!value?.text} aria-label={`复制 Header ${name}`} onClick={() => void copyKafkaText(value?.text ?? '')}/></Space>}))}/>
+            <Descriptions size="small" column={1} items={record.headers.map(([name, value], index) => ({key: `header-${index}`, label: name, children: <Space align="start"><span style={{flex: 1, minWidth: 0}}>{dataPreview(value)}</span><Button size="small" type="text" icon={<CopyOutlined/>} disabled={!value?.text} aria-label={`复制 Header ${name}`} onClick={() => void copy(value?.text ?? '', `Header ${name}`)}/></Space>}))}/>
             {record.omittedHeaders > 0 && <Typography.Text type="secondary">另有 {record.omittedHeaders} 项 Header 未显示</Typography.Text>}
           </Card>}
         </Space>}}
