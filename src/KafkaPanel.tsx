@@ -1,7 +1,9 @@
 import {useEffect, useRef, useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
+import {writeText} from '@tauri-apps/plugin-clipboard-manager';
 import {Alert, Button, Card, Collapse, Descriptions, Drawer, Empty, Form, Input, InputNumber, Modal, Select, Space, Statistic, Table, Tabs, Tag, Typography} from 'antd';
 import type {KafkaBrokerDetails, KafkaCluster, KafkaDetails, KafkaMutation, KafkaPage, KafkaPreview, KafkaTopic} from './kafka-model';
+import {CopyOutlined, DownloadOutlined} from '@ant-design/icons';
 
 type Target = {id: string; revision: number};
 type MutationForm = {name: string; partitions: number; replication: number; configs?: string; confirmation?: string; configValue?: string};
@@ -32,7 +34,7 @@ function BrokerConfigPanel({configs}: {configs: BrokerConfig[]}) {
       {items.map(config => <Card key={config.name} size="small" styles={{body: {padding: '8px 10px'}}}>
         <Space orientation="vertical" size={4} style={{width: '100%'}}>
           <Space wrap size={6}>
-            <Typography.Text code>{config.name}</Typography.Text>
+            <Typography.Text code copyable={{text: config.name}}>{config.name}</Typography.Text>
             <Tag>{config.source}</Tag>
             {config.readOnly && <Tag color="default">只读</Tag>}
           </Space>
@@ -53,6 +55,46 @@ function dataPreview(value: KafkaPreview | null) {
     </Typography.Text>
     <pre style={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0}}>{value.text}</pre>
   </>;
+}
+
+type KafkaRecord = KafkaPage['records'][number];
+
+async function copyKafkaText(value: string) {
+  if (!value) throw new Error('没有可复制的内容');
+  try {
+    await writeText(value);
+  } catch {
+    if (!navigator.clipboard?.writeText) throw new Error('剪贴板不可用，请选中文本手动复制');
+    await navigator.clipboard.writeText(value);
+  }
+}
+
+function downloadKafkaText(value: string, name: string) {
+  const url = URL.createObjectURL(new Blob([value], {type: 'application/json;charset=utf-8'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function messageContent(record: KafkaRecord) {
+  return JSON.stringify({
+    offset: record.offset,
+    timestampMs: record.timestampMs,
+    key: record.key?.text ?? null,
+    value: record.value?.text ?? null,
+    headers: record.headers.map(([name, value]) => ({name, value: value?.text ?? null})),
+    omittedHeaders: record.omittedHeaders,
+  }, null, 2);
+}
+
+function MessagePayload({label, value}: {label: string; value: KafkaPreview | null}) {
+  const text = value?.text ?? '';
+  return <Card size="small" title={<Space>{label}<Button size="small" type="text" icon={<CopyOutlined/>} disabled={!text}
+    aria-label={`复制${label}`} onClick={() => void copyKafkaText(text)}/></Space>}>
+    {dataPreview(value)}
+  </Card>;
 }
 
 function MessageBrowser({target, topic, partitions}: {target: Target; topic: string; partitions: KafkaDetails['partitions']}) {
@@ -86,6 +128,13 @@ function MessageBrowser({target, topic, partitions}: {target: Target; topic: str
     }
   }
 
+  useEffect(() => {
+    setOffset('');
+    setPage(null);
+    setError('');
+    if (partition !== undefined) void read('');
+  }, [topic, partition]);
+
   return <Space orientation="vertical" style={{width: '100%'}}>
     <Space wrap>
       <Select aria-label="消息分区" style={{width: 105}} placeholder="分区" value={partition} disabled={busy}
@@ -107,12 +156,18 @@ function MessageBrowser({target, topic, partitions}: {target: Target; topic: str
       <Typography.Text type="secondary">可读 Offset 范围 [{page.low}, {page.high})，本次从 {page.start} 开始。</Typography.Text>
       {page.timedOut && <Alert type="warning" title="读取窗口已结束，已显示收到的消息。可从下一 Offset 继续。"/>}
       <Table size="small" rowKey="offset" dataSource={page.records} pagination={{pageSize: 10}}
-        expandable={{expandedRowRender: record => <Descriptions size="small" column={1} items={[
-          {key: 'key', label: 'Key', children: dataPreview(record.key)},
-          {key: 'value', label: 'Value', children: dataPreview(record.value)},
-          ...record.headers.map(([name, value], index) => ({key: `header-${index}`, label: `Header ${name}`, children: dataPreview(value)})),
-          ...(record.omittedHeaders ? [{key: 'omitted', label: 'Headers', children: `另有 ${record.omittedHeaders} 项`}] : []),
-        ]}/>}}
+        expandable={{expandedRowRender: record => <Space orientation="vertical" size="small" style={{width: '100%'}}>
+          <Space wrap>
+            <Button size="small" icon={<CopyOutlined/>} onClick={() => void copyKafkaText(messageContent(record))}>复制整条消息</Button>
+            <Button size="small" icon={<DownloadOutlined/>} onClick={() => downloadKafkaText(messageContent(record), `${topic}-${partition}-${record.offset}.json`)}>下载整条消息</Button>
+          </Space>
+          <MessagePayload label="Key" value={record.key}/>
+          <MessagePayload label="Value" value={record.value}/>
+          {record.headers.length > 0 && <Card size="small" title="Headers">
+            <Descriptions size="small" column={1} items={record.headers.map(([name, value], index) => ({key: `header-${index}`, label: name, children: <Space align="start"><span style={{flex: 1, minWidth: 0}}>{dataPreview(value)}</span><Button size="small" type="text" icon={<CopyOutlined/>} disabled={!value?.text} aria-label={`复制 Header ${name}`} onClick={() => void copyKafkaText(value?.text ?? '')}/></Space>}))}/>
+            {record.omittedHeaders > 0 && <Typography.Text type="secondary">另有 {record.omittedHeaders} 项 Header 未显示</Typography.Text>}
+          </Card>}
+        </Space>}}
         columns={[
           {title: 'Offset', dataIndex: 'offset', width: 130},
           {title: '时间', dataIndex: 'timestampMs', width: 190, render: (value: number | null) => value === null ? '—' : new Date(value).toLocaleString()},
